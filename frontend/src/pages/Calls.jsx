@@ -201,8 +201,10 @@ export default function Calls() {
       </div>
 
       {/* Stage */}
-      <section className={cn('relative min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto p-5 lg:p-8', call ? 'flex' : 'hidden xl:flex')}>
-        {!call && (
+      <section className={cn('relative min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto', call ? 'flex p-0 lg:p-8' : 'hidden p-5 xl:flex lg:p-8')}>
+        {call ? (
+          <ActiveCall users={users} />
+        ) : (
           <div className="max-w-[440px] animate-[fade-up_0.4s_var(--ease-out-soft)] text-center">
             <div className="mx-auto mb-6 grid h-24 w-24 place-items-center rounded-[28px] bg-accent-600 shadow-[0_16px_40px_rgba(13,148,136,0.3)]">
               <AudioWaveform size={38} className="text-white" />

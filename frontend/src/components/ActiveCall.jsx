@@ -37,7 +37,7 @@ function DockButton({ icon: Icon, label, active, danger, onClick, disabled, clas
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        'flex h-12 w-12 flex-col items-center justify-center gap-0.5 rounded-full text-[8.5px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-35',
+        'flex h-14 w-full flex-col items-center justify-center gap-1 rounded-2xl text-[9px] font-semibold transition-all duration-200 active:scale-95 disabled:opacity-35 sm:h-12 sm:w-12 sm:gap-0.5 sm:rounded-full sm:text-[8.5px]',
         danger
           ? 'bg-danger text-white hover:brightness-110'
           : active
@@ -125,22 +125,22 @@ export default function ActiveCall({ users }) {
   const canInvite = call.phase !== 'incoming' && call.participants.length < 5;
 
   return (
-    <div className="relative flex min-h-[calc(100dvh-140px)] w-full flex-col rounded-[var(--radius-lg)] bg-[#0a0a0c] lg:min-h-[calc(100dvh-120px)]">
+    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-none bg-[#0a0a0c] sm:rounded-[var(--radius-lg)]">
       {/* Header */}
-      <div className="flex items-center justify-between gap-3 px-5 pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-[max(16px,env(safe-area-inset-top,0px))] sm:px-5 sm:pt-4">
         <div className="flex items-center gap-2.5 text-[11px] font-bold uppercase tracking-[0.16em] text-accent-300">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent-400" />
-          {phaseLabel}
+          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-accent-400" />
+          <span className="truncate">{phaseLabel}</span>
         </div>
         {call.phase === 'active' && <QualityIndicator seconds={seconds} />}
       </div>
 
       {/* Stage */}
-      <div className="flex flex-1 flex-col items-center justify-center gap-5 px-5 py-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-4 py-5 text-center sm:gap-5 sm:px-5 sm:py-6">
         {call.phase === 'incoming' ? (
           <ParticipantTile peer={call.inviter || call.participants[1]} stream={null} giant />
         ) : (
-          <div className={cn('mx-auto grid w-full max-w-[600px] gap-3', isGroup ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
+          <div className={cn('mx-auto grid w-full max-w-[600px] gap-2.5 sm:gap-3', isGroup ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
             {call.participants.map((p) => (
               <ParticipantTile key={p} peer={p} stream={remoteStreams[p]} />
             ))}
@@ -160,8 +160,8 @@ export default function ActiveCall({ users }) {
       </div>
 
       {/* Glass dock */}
-      <div className="sticky bottom-4 px-4 pb-4">
-        <div className="glass-dock mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-2 rounded-full px-3 py-2 sm:gap-2.5 sm:px-4">
+      <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom,0px))] pt-2 sm:px-4 sm:pb-4">
+        <div className="glass-dock mx-auto grid w-full max-w-[560px] grid-cols-4 items-center justify-items-center gap-2 rounded-[24px] px-3 py-3 sm:flex sm:w-fit sm:max-w-full sm:gap-2.5 sm:rounded-full sm:px-4 sm:py-2">
           {call.phase === 'incoming' ? (
             <IncomingCall />
           ) : call.phase === 'active' ? (
@@ -177,10 +177,10 @@ export default function ActiveCall({ users }) {
                 <VoicePicker />
                 <VolumeControl />
               </div>
-              <DockButton icon={PhoneOff} label="End" danger className="h-14 w-14" onClick={() => finishCall(true)} />
+              <DockButton icon={PhoneOff} label="End" danger className="sm:h-14 sm:w-14" onClick={() => finishCall(true)} />
             </>
           ) : (
-            <DockButton icon={PhoneOff} label="Cancel" danger className="h-14 w-14" onClick={() => finishCall(true, 'Call cancelled')} />
+            <DockButton icon={PhoneOff} label="Cancel" danger className="sm:h-14 sm:w-14" onClick={() => finishCall(true, 'Call cancelled')} />
           )}
         </div>
       </div>

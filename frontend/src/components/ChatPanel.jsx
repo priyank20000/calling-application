@@ -44,7 +44,7 @@ export default function ChatPanel({ onClose }) {
   }
 
   return (
-    <div className="fixed bottom-[calc(74px+env(safe-area-inset-bottom,0px))] right-2 left-2 z-40 flex h-[min(440px,62vh)] flex-col overflow-hidden rounded-[var(--radius-lg)] border border-line bg-surface-1 shadow-[var(--shadow-pop)] animate-[fade-up_0.3s_var(--ease-out-soft)] sm:bottom-4 sm:left-auto sm:right-4 sm:w-[340px]">
+    <div className="fixed bottom-[calc(156px+env(safe-area-inset-bottom,0px))] right-2 left-2 z-40 flex h-[min(440px,62vh)] flex-col overflow-hidden rounded-[var(--radius-lg)] border border-line bg-surface-1 shadow-[var(--shadow-pop)] animate-[fade-up_0.3s_var(--ease-out-soft)] sm:bottom-4 sm:left-auto sm:right-4 sm:w-[340px]">
       <div className="flex items-center justify-between border-b border-line px-4 py-3">
         <h4 className="font-display text-sm font-bold">Live chat</h4>
         <button onClick={onClose} aria-label="Close chat" className="grid h-8 w-8 place-items-center rounded-[var(--radius-xs)] text-ink-2 hover:bg-surface-2 hover:text-ink-0">
