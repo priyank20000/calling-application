@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { AudioWaveform } from 'lucide-react';
-import { ThemeProvider } from '@/context/ThemeContext.jsx';
 import { AuthProvider, useAuth } from '@/context/AuthContext.jsx';
 import { CallProvider } from '@/context/CallContext.jsx';
 import Login from '@/pages/Login.jsx';
@@ -37,12 +36,10 @@ function Screens() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <CallProvider>
-          <Screens />
-        </CallProvider>
-      </AuthProvider>
-    </ThemeProvider>
+    <AuthProvider>
+      <CallProvider>
+        <Screens />
+      </CallProvider>
+    </AuthProvider>
   );
 }

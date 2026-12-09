@@ -1,6 +1,4 @@
 import { AudioWaveform } from 'lucide-react';
-import { useTheme } from '@/context/ThemeContext.jsx';
-import { Button } from '@/components/ui/button.jsx';
 
 export function AuthShell({ title, subtitle, children }) {
   return (
@@ -16,9 +14,6 @@ export function AuthShell({ title, subtitle, children }) {
           <h1 className="text-center font-display text-[22px] font-bold tracking-tight text-ink-0">{title}</h1>
           <p className="mt-1.5 text-center text-[13.5px] leading-relaxed text-ink-2">{subtitle}</p>
           {children}
-        </div>
-        <div className="mt-5 flex justify-center">
-          <ThemeToggle />
         </div>
       </div>
     </div>
@@ -41,11 +36,3 @@ export function AuthAlert({ tone = 'error', children }) {
   );
 }
 
-export function ThemeToggle() {
-  const { isDark, toggleTheme } = useTheme();
-  return (
-    <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme" title="Toggle theme">
-      {isDark ? '🌙' : '☀️'}
-    </Button>
-  );
-}

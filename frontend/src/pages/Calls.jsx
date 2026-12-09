@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { AudioWaveform, Users, Factory as History, Settings, LogOut, Phone, Search, Smartphone, Monitor, Tablet, PhoneCall, MessageCircle, Moon, Sun, Signal } from 'lucide-react';
+import { AudioWaveform, Users, Factory as History, Settings, LogOut, Phone, Search, Smartphone, Monitor, Tablet, PhoneCall, MessageCircle, Signal } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
-import { useTheme } from '@/context/ThemeContext.jsx';
 import { initials, formatTime } from '@/utils/format.js';
 import { deviceLabel } from '@/services/socket.js';
 import { cn } from '@/lib/utils';
@@ -29,7 +28,6 @@ function DeviceTag({ device }) {
 
 export default function Calls() {
   const { name, device, users, status, call, history, remoteAudioRef, logout, startCall, denoise, setDenoise } = useCall();
-  const { isDark, toggleTheme } = useTheme();
   const [section, setSection] = useState('people');
   const [search, setSearch] = useState('');
   const [detailCall, setDetailCall] = useState(null);
@@ -135,13 +133,6 @@ export default function Calls() {
       <div className="mt-4 flex flex-col gap-2">
         <div className="flex items-center justify-between rounded-[var(--radius-sm)] border border-line bg-surface-2/50 px-3.5 py-3">
           <div>
-            <p className="text-[13px] font-semibold">Dark mode</p>
-            <p className="mt-0.5 text-[11px] text-ink-2">Switch between light and dark appearance</p>
-          </div>
-          <Switch checked={isDark} onCheckedChange={toggleTheme} />
-        </div>
-        <div className="flex items-center justify-between rounded-[var(--radius-sm)] border border-line bg-surface-2/50 px-3.5 py-3">
-          <div>
             <p className="text-[13px] font-semibold">Noise cancellation</p>
             <p className="mt-0.5 text-[11px] text-ink-2">Suppress steady background noise on your mic</p>
           </div>
@@ -179,9 +170,6 @@ export default function Calls() {
           </button>
         ))}
         <div className="mt-auto flex flex-col items-center gap-2">
-          <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
-            {isDark ? <Sun size={17} strokeWidth={1.5} /> : <Moon size={17} strokeWidth={1.5} />}
-          </Button>
           <Button variant="ghost" size="icon" onClick={logout} title="Log out">
             <LogOut size={17} strokeWidth={1.5} />
           </Button>
