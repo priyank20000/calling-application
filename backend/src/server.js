@@ -5,17 +5,19 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import { connectDatabase } from './config/db.js';
 import apiRoutes from './routes/apiRoutes.js';
+import authRoutes, { requireAuth } from './routes/authRoutes.js';
 import { registerSocketHandlers } from './sockets/callSockets.js';
 
 const app = express();
 const server = http.createServer(app);
 const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
 
-app.use(cors({ origin: allowedOrigin }));
+app.use(cors({ origin: allowedOrigin, credentials: true }));
 app.use(express.json());
-app.use('/api', apiRoutes);
+app.use('/api/auth', authRoutes);
+app.use('/api', requireAuth, apiRoutes);
 
-const io = new Server(server, { cors: { origin: allowedOrigin, methods: ['GET', 'POST'] } });
+const io = new Server(server, { cors: { origin: allowedOrigin, methods: ['GET', 'POST'], credentials: true } });
 registerSocketHandlers(io);
 
 connectDatabase(process.env.MONGODB_URI);

@@ -1,40 +1,46 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { connectSocket, fetchCallHistory, SERVER_URL } from '../services/socket.js';
+import { connectSocket, fetchCallHistory, SERVER_URL, detectDevice } from '../services/socket.js';
 import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
 import { createVoiceStream, voiceRatio, createVolumeBoost } from '../services/audioProcessor.js';
+import { useAuth } from './AuthContext.jsx';
 
 const CallContext = createContext(null);
 
+function newPeerState() {
+  return { pc: null, candidates: [], stream: null };
+}
+
 export function CallProvider({ children }) {
+  const { user, profile, logout: authLogout } = useAuth();
   const [name, setName] = useState('');
+  const [device] = useState(detectDevice);
   const [joined, setJoined] = useState(false);
   const [users, setUsers] = useState([]);
   const [status, setStatus] = useState('Connect with someone');
-  const [call, setCall] = useState(null);
+  const [call, setCall] = useState(null); // { callId, phase, participants: [me, ...peers] }
+  const [remoteStreams, setRemoteStreams] = useState({}); // username -> MediaStream
   const [muted, setMuted] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [history, setHistory] = useState([]);
+  const [messages, setMessages] = useState([]);
   const [volume, setVolume] = useState(100);
   const [voice, setVoice] = useState('natural');
 
   const socketRef = useRef(null);
-  const peerRef = useRef(null);
+  const peersRef = useRef(new Map()); // username -> peer state
   const streamRef = useRef(null);
   const rawStreamRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const callRef = useRef(null);
-  const pendingCandidates = useRef([]);
   const boostRef = useRef(null);
   const voiceFxRef = useRef(null);
   const voiceSelRef = useRef('natural');
 
   useEffect(() => { callRef.current = call; }, [call]);
-
   useEffect(() => {
     voiceSelRef.current = voice;
-    voiceFxRef.current?.setRatio(voiceRatio(voice));
+    if (voiceFxRef.current) voiceFxRef.current.setRatio(voiceRatio(voice));
   }, [voice]);
-
   useEffect(() => { boostRef.current?.setVolume(volume); }, [volume]);
 
   useEffect(() => {
@@ -45,135 +51,175 @@ export function CallProvider({ children }) {
 
   useEffect(() => {
     if (!joined) return;
-    const refresh = () => fetchCallHistory(name).then(setHistory).catch(() => { });
-    refresh();
+    fetchCallHistory(name).then(setHistory).catch(() => { });
   }, [joined, name, call]);
 
   useEffect(() => {
     const socket = socketRef.current;
     if (!socket) return;
-    const onUsers = list => setUsers(list.filter(u => u !== name));
+
+    const onUsers = list => setUsers(list.filter(u => u.name !== name));
+
     const onIncoming = ({ callId, from }) => {
       if (callRef.current) {
         socket.emit('call:reject', { callId });
         return;
       }
       setSeconds(0);
-      setCall({ callId, peer: from, direction: 'incoming', phase: 'incoming' });
+      setMessages([]);
+      setCall({ callId, phase: 'incoming', participants: [name, from], inviter: from });
       setStatus(`${from} is calling you`);
     };
+
     const onRinging = ({ to }) => {
       setStatus(`Calling ${to}…`);
       setCall(c => c ? { ...c, phase: 'ringing' } : c);
     };
-    const onAccepted = async ({ callId }) => {
+
+    // Fired for every participant (including me) joining the room.
+    const onPeerJoined = ({ callId, participant, participants }) => {
       const current = callRef.current;
       if (!current || current.callId !== callId) return;
-      try {
-        const stream = await prepareStream(await getMicrophone());
-        const pc = createPeerConnection({
-          socket,
-          peerName: current.peer,
-          callId,
-          onRemoteStream: attachRemoteStream,
-          onConnected: () => markConnected(callId, current.peer),
-          onInterrupted: () => setStatus('Connection interrupted. You can try calling again.')
-        });
-        peerRef.current = pc;
-        stream.getTracks().forEach(track => pc.addTrack(track, stream));
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        socket.emit('webrtc:offer', { to: current.peer, callId, offer });
-        setCall(c => c ? { ...c, phase: 'connecting' } : c);
-      } catch (e) { alert(`Microphone error: ${e.message}`); finishCall(false); }
+      setCall(c => c ? { ...c, participants, phase: participants.length > 1 ? 'active' : c.phase } : c);
+      setStatus(participants.length > 2 ? `Group call · ${participants.length} people` : `Connected with ${participant}`);
+      if (participant === name) return; // my own join event; the existing peer connects to me
+      // I initiate the connection toward the new participant.
+      connectToPeer(socket, participant, callId, true).catch(e => handleMediaError(e));
     };
+
+    const onPeerLeft = ({ callId, participant, participants }) => {
+      const current = callRef.current;
+      if (!current || current.callId !== callId) return;
+      closePeer(participant);
+      setRemoteStreams(prev => {
+        const next = { ...prev }; delete next[participant]; return next;
+      });
+      if (participants.length <= 1) return finishCall(false, 'Call ended');
+      setCall(c => c ? { ...c, participants } : c);
+      setStatus(`Group call · ${participants.length} people`);
+    };
+
     const onOffer = async ({ from, callId, offer }) => {
       const current = callRef.current;
       if (!current || current.callId !== callId) return;
       try {
-        const stream = streamRef.current || await prepareStream(await getMicrophone());
-        const pc = createPeerConnection({
-          socket,
-          peerName: from,
-          callId,
-          onRemoteStream: attachRemoteStream,
-          onConnected: () => markConnected(callId, from),
-          onInterrupted: () => setStatus('Connection interrupted. You can try calling again.')
-        });
-        peerRef.current = pc;
-        stream.getTracks().forEach(track => pc.addTrack(track, stream));
+        await ensureStream();
+        const peer = peersRef.current.get(from) || newPeerState();
+        let pc = peer.pc;
+        if (!pc) {
+          pc = createPeerConnection({
+            socket, peerName: from, callId,
+            onRemoteStream: s => attachRemoteStream(from, s),
+            onConnected: () => { },
+            onInterrupted: () => setStatus(`Connection to ${from} interrupted.`)
+          });
+          peer.pc = pc;
+          peersRef.current.set(from, peer);
+          streamRef.current.getTracks().forEach(track => pc.addTrack(track, streamRef.current));
+        }
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         socket.emit('webrtc:answer', { to: from, callId, answer });
-        for (const candidate of pendingCandidates.current) await pc.addIceCandidate(candidate);
-        pendingCandidates.current = [];
-      } catch (e) { alert(`Could not connect audio: ${e.message}`); finishCall(false); }
+        for (const candidate of peer.candidates) await pc.addIceCandidate(candidate);
+        peer.candidates = [];
+      } catch (e) { handleMediaError(e); }
     };
-    const onAnswer = async ({ callId, answer }) => {
-      if (callRef.current?.callId !== callId || !peerRef.current) return;
-      await peerRef.current.setRemoteDescription(new RTCSessionDescription(answer));
-      for (const candidate of pendingCandidates.current) await peerRef.current.addIceCandidate(candidate);
-      pendingCandidates.current = [];
+
+    const onAnswer = async ({ from, callId, answer }) => {
+      const peer = peersRef.current.get(from);
+      if (callRef.current?.callId !== callId || !peer?.pc) return;
+      await peer.pc.setRemoteDescription(new RTCSessionDescription(answer));
+      for (const candidate of peer.candidates) await peer.pc.addIceCandidate(candidate);
+      peer.candidates = [];
     };
-    const onIce = async ({ callId, candidate }) => {
+
+    const onIce = async ({ from, callId, candidate }) => {
       if (callRef.current?.callId !== callId || !candidate) return;
       const ice = new RTCIceCandidate(candidate);
-      if (peerRef.current?.remoteDescription) await peerRef.current.addIceCandidate(ice);
-      else pendingCandidates.current.push(ice);
+      const peer = peersRef.current.get(from);
+      if (peer?.pc?.remoteDescription) await peer.pc.addIceCandidate(ice);
+      else if (peer) peer.candidates.push(ice);
     };
+
     const onRejected = () => finishCall(false, 'Call declined');
+    const onInviteDeclined = ({ from }) => setStatus(`${from} declined the invite`);
     const onCancelled = () => finishCall(false, 'Call cancelled');
     const onEnded = () => finishCall(false, 'Call ended');
     const onUnavailable = ({ reason }) => { setStatus(reason); setCall(null); };
-    const onReplaced = () => { cleanupMedia(); setJoined(false); setStatus('This account was opened in another tab.'); };
+    const onReplaced = () => { cleanupMedia(); setJoined(false); setStatus('You are calling from another device.'); };
+    const onChatMessage = (message) => setMessages(prev => [...prev, message]);
+
     socket.on('users:update', onUsers);
     socket.on('call:incoming', onIncoming);
     socket.on('call:ringing', onRinging);
-    socket.on('call:accepted', onAccepted);
+    socket.on('call:peer-joined', onPeerJoined);
+    socket.on('call:peer-left', onPeerLeft);
     socket.on('webrtc:offer', onOffer);
     socket.on('webrtc:answer', onAnswer);
     socket.on('webrtc:ice', onIce);
     socket.on('call:rejected', onRejected);
+    socket.on('call:invite-declined', onInviteDeclined);
     socket.on('call:cancelled', onCancelled);
     socket.on('call:ended', onEnded);
     socket.on('call:unavailable', onUnavailable);
     socket.on('session:replaced', onReplaced);
+    socket.on('chat:message', onChatMessage);
     return () => {
       socket.off('users:update', onUsers); socket.off('call:incoming', onIncoming);
-      socket.off('call:ringing', onRinging); socket.off('call:accepted', onAccepted);
+      socket.off('call:ringing', onRinging); socket.off('call:peer-joined', onPeerJoined);
+      socket.off('call:peer-left', onPeerLeft);
       socket.off('webrtc:offer', onOffer); socket.off('webrtc:answer', onAnswer);
       socket.off('webrtc:ice', onIce); socket.off('call:rejected', onRejected);
+      socket.off('call:invite-declined', onInviteDeclined);
       socket.off('call:cancelled', onCancelled); socket.off('call:ended', onEnded);
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
+      socket.off('chat:message', onChatMessage);
     };
   }, [joined, name]);
 
-  function markConnected(callId, peerName) {
-    setCall(c => c?.callId === callId ? { ...c, phase: 'active' } : c);
-    setStatus(`Connected with ${peerName}`);
+  function handleMediaError(e) {
+    alert(`Microphone error: ${e.message}`);
+    finishCall(true);
   }
 
-  function attachRemoteStream(stream) {
-    if (!remoteAudioRef.current) return;
-    remoteAudioRef.current.srcObject = stream;
-    remoteAudioRef.current.play().catch(() => { });
-    setupVolumeBoost(stream);
+  async function ensureStream() {
+    if (streamRef.current) return;
+    const raw = await getMicrophone();
+    streamRef.current = await prepareStream(raw);
   }
 
-  function setupVolumeBoost(stream) {
+  // Initiate (isInitiator) or prepare (receiver) a peer connection.
+  async function connectToPeer(socket, peerName, callId, isInitiator) {
+    await ensureStream();
+    const peer = newPeerState();
+    peer.pc = createPeerConnection({
+      socket, peerName, callId,
+      onRemoteStream: s => attachRemoteStream(peerName, s),
+      onConnected: () => { },
+      onInterrupted: () => setStatus(`Connection to ${peerName} interrupted.`)
+    });
+    peersRef.current.set(peerName, peer);
+    streamRef.current.getTracks().forEach(track => peer.pc.addTrack(track, streamRef.current));
+    if (isInitiator) {
+      const offer = await peer.pc.createOffer();
+      await peer.pc.setLocalDescription(offer);
+      socket.emit('webrtc:offer', { to: peerName, callId, offer });
+    }
+  }
+
+  function attachRemoteStream(peerName, stream) {
+    setRemoteStreams(prev => ({ ...prev, [peerName]: stream }));
     try {
       if (!boostRef.current) boostRef.current = createVolumeBoost(volume);
       boostRef.current.attach(stream);
-      // Audio now flows through the Web Audio graph; mute the element to avoid double audio.
-      remoteAudioRef.current.muted = true;
+      if (remoteAudioRef.current) remoteAudioRef.current.muted = true;
     } catch (err) {
       console.warn('Volume boost unavailable:', err.message);
       if (remoteAudioRef.current) remoteAudioRef.current.muted = false;
     }
   }
 
-  // Route the microphone through the pitch-shift worklet so the caller hears the changed voice.
   async function prepareStream(rawStream) {
     rawStreamRef.current = rawStream;
     try {
@@ -188,44 +234,72 @@ export function CallProvider({ children }) {
     }
   }
 
+  function closePeer(peerName) {
+    const peer = peersRef.current.get(peerName);
+    if (!peer) return;
+    if (peer.pc) { peer.pc.ontrack = null; peer.pc.close(); }
+    peersRef.current.delete(peerName);
+  }
+
   function cleanupMedia() {
-    if (peerRef.current) { peerRef.current.ontrack = null; peerRef.current.close(); peerRef.current = null; }
-    if (streamRef.current) streamRef.current = null;
+    for (const peerName of [...peersRef.current.keys()]) closePeer(peerName);
+    peersRef.current.clear();
+    streamRef.current = null;
     if (rawStreamRef.current) { rawStreamRef.current.getTracks().forEach(t => t.stop()); rawStreamRef.current = null; }
-    if (voiceFxRef.current) { voiceFxRef.current.close(); voiceFxRef.current = null; }
+    if (voiceFxRef.current) { for (const fx of voiceFxRef.current.values()) fx.close(); voiceFxRef.current = null; }
     if (remoteAudioRef.current) { remoteAudioRef.current.srcObject = null; remoteAudioRef.current.muted = false; }
     if (boostRef.current) { boostRef.current.close(); boostRef.current = null; }
-    pendingCandidates.current = [];
+    setRemoteStreams({});
+    setMessages([]);
     setMuted(false); setSeconds(0);
   }
 
   function finishCall(notify = true, message = 'Call ended') {
     const current = callRef.current;
-    if (notify && current) socketRef.current?.emit(current.direction === 'incoming' && current.phase === 'incoming' ? 'call:reject' : 'call:end', { callId: current.callId });
+    if (notify && current) {
+      socketRef.current?.emit(current.phase === 'incoming' ? 'call:reject' : 'call:end', { callId: current.callId });
+    }
     cleanupMedia();
     setCall(null); setStatus(message);
   }
 
-  function join() {
-    const clean = name.trim();
-    if (!clean) return;
-    const socket = connectSocket();
-    socketRef.current = socket;
-    socket.on('connect', () => { socket.emit('user:join', clean); setJoined(true); setStatus('You are online'); });
-    socket.on('connect_error', () => setStatus('Cannot connect to server. Start the backend first.'));
+  function sendChat(text) {
+    const current = callRef.current;
+    const clean = String(text || '').trim();
+    if (!current || !clean) return;
+    socketRef.current?.emit('chat:message', { callId: current.callId, text: clean });
   }
 
-  function logout() {
+  // Auto-connect the call socket whenever a signed-in profile appears, and
+  // reconnect it if the live socket drops (server restart, network change).
+  useEffect(() => {
+    const clean = (profile?.display_name || user?.email?.split('@')[0] || '').trim();
+    if (!user || !clean) return;
+    setName(clean);
+    if (socketRef.current?.connected) return;
+    const socket = connectSocket();
+    socketRef.current = socket;
+    socket.on('connect', () => {
+      socket.emit('user:join', { name: clean, device });
+      setJoined(true); setStatus('You are online');
+    });
+    socket.on('connect_error', () => setStatus('Cannot connect to server. Start the backend first.'));
+    socket.on('disconnect', () => setStatus('Reconnecting…'));
+  }, [user, profile?.display_name, device]);
+
+  async function logout() {
     finishCall(false, 'You are offline');
     socketRef.current?.disconnect(); socketRef.current = null;
     setJoined(false); setUsers([]);
+    await authLogout();
   }
 
   function startCall(to) {
     if (call) return;
     const callId = crypto.randomUUID();
     setSeconds(0);
-    setCall({ callId, peer: to, direction: 'outgoing', phase: 'calling' });
+    setMessages([]);
+    setCall({ callId, phase: 'calling', participants: [name, to] });
     setStatus(`Calling ${to}…`);
     socketRef.current.emit('call:request', { to, callId });
   }
@@ -235,12 +309,18 @@ export function CallProvider({ children }) {
     if (!current) return;
     try {
       // Ask for microphone permission as part of the user's Accept click.
-      const stream = await getMicrophone();
-      streamRef.current = stream;
+      await ensureStream();
       socketRef.current.emit('call:accept', { callId: current.callId });
       setCall(c => c ? { ...c, phase: 'connecting' } : c);
-      setStatus(`Connecting to ${current.peer}…`);
+      setStatus(`Connecting to ${current.inviter || current.participants[1]}…`);
     } catch (e) { alert(`Microphone permission is required: ${e.message}`); finishCall(true, 'Call not connected'); }
+  }
+
+  function inviteToCall(to) {
+    const current = callRef.current;
+    if (!current || !to || current.participants.includes(to)) return;
+    socketRef.current?.emit('call:invite', { callId: current.callId, to });
+    setStatus(`Inviting ${to}…`);
   }
 
   function toggleMute() {
@@ -250,9 +330,9 @@ export function CallProvider({ children }) {
   }
 
   const value = {
-    name, setName, joined, users, status, call, muted, seconds, history, volume, voice,
-    remoteAudioRef, SERVER_URL,
-    join, logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice
+    name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
+    remoteStreams, remoteAudioRef, SERVER_URL,
+    logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, sendChat, inviteToCall
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;

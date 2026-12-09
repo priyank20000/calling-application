@@ -1,16 +1,31 @@
 import mongoose from 'mongoose';
 import Call from '../models/Call.js';
+import ChatMessage from '../models/ChatMessage.js';
 
 export async function getCallHistory(req, res) {
   try {
     if (mongoose.connection.readyState !== 1) return res.json([]);
     const username = req.params.username;
-    const calls = await Call.find({ $or: [{ caller: username }, { receiver: username }] })
+    const calls = await Call.find({ $or: [{ caller: username }, { receiver: username }, { participants: username }] })
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(50)
+      .lean();
     res.json(calls);
   } catch {
     res.status(500).json({ error: 'Could not load call history' });
+  }
+}
+
+export async function getCallChat(req, res) {
+  try {
+    if (mongoose.connection.readyState !== 1) return res.json([]);
+    const messages = await ChatMessage.find({ callId: req.params.callId })
+      .sort({ createdAt: 1 })
+      .limit(200)
+      .lean();
+    res.json(messages);
+  } catch {
+    res.status(500).json({ error: 'Could not load chat' });
   }
 }
 

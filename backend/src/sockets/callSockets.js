@@ -1,17 +1,70 @@
 import Call from '../models/Call.js';
+import ChatMessage from '../models/ChatMessage.js';
 
-const onlineUsers = new Map(); // username -> socket.id
-const activeCalls = new Map(); // callId -> call metadata
+const onlineUsers = new Map(); // username -> { socketId, device }
+const rooms = new Map(); // callId -> room
+const userRoom = new Map(); // username -> callId
+const MAX_PARTICIPANTS = 5;
 
 function sendUsers(io) {
-  io.emit('users:update', [...onlineUsers.keys()]);
+  io.emit('users:update', [...onlineUsers.entries()].map(([n, info]) => ({ name: n, device: info.device })));
 }
 
-async function saveCall(data) {
+function emitToUser(io, username, event, payload) {
+  const info = onlineUsers.get(username);
+  if (info) io.to(info.socketId).emit(event, payload);
+}
+
+function emitToRoom(io, room, event, payload) {
+  for (const p of room.participants) emitToUser(io, p, event, payload);
+}
+
+async function saveCall(room, status) {
   try {
-    await Call.create(data);
+    const others = room.participants.filter((p) => p !== room.host);
+    await Call.create({
+      callId: room.callId,
+      caller: room.host,
+      receiver: others.join(', ') || room.host,
+      participants: room.participants,
+      status,
+      startedAt: room.startedAt ? new Date(room.startedAt) : undefined,
+      endedAt: new Date(),
+      durationSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() - room.startedAt) / 1000)) : 0
+    });
   } catch (err) {
     console.error('Call history save failed:', err.message);
+  }
+}
+
+// A participant leaves (or disconnects). Ends the room when fewer than 2 remain.
+function leaveRoom(io, room, username) {
+  const wasStarted = !!room.startedAt;
+  room.participants = room.participants.filter((p) => p !== username);
+  userRoom.delete(username);
+  room.invitees.delete(username);
+
+  if (room.participants.length === 0) {
+    for (const invitee of room.invitees) emitToUser(io, invitee, 'call:cancelled', { callId: room.callId });
+    rooms.delete(room.callId);
+    saveCall(room, wasStarted ? 'completed' : 'missed');
+    return;
+  }
+
+  if (!wasStarted) {
+    emitToRoom(io, room, 'call:cancelled', { callId: room.callId });
+    for (const invitee of room.invitees) emitToUser(io, invitee, 'call:cancelled', { callId: room.callId });
+    rooms.delete(room.callId);
+    saveCall(room, 'missed');
+    return;
+  }
+
+  emitToRoom(io, room, 'call:peer-left', { callId: room.callId, participant: username, participants: [...room.participants] });
+  if (room.participants.length === 1) {
+    emitToUser(io, room.participants[0], 'call:ended', { callId: room.callId });
+    userRoom.delete(room.participants[0]);
+    rooms.delete(room.callId);
+    saveCall(room, 'completed');
   }
 }
 
@@ -19,99 +72,125 @@ export function registerSocketHandlers(io) {
   io.on('connection', (socket) => {
     let currentUser = null;
 
-    socket.on('user:join', (rawName) => {
-      const username = String(rawName || '').trim().slice(0, 24);
+    socket.on('user:join', ({ name, device } = {}) => {
+      const username = String(name || '').trim().slice(0, 24);
       if (!username) return;
-      // One active socket per username in this starter project.
       const previous = onlineUsers.get(username);
-      if (previous && previous !== socket.id) io.to(previous).emit('session:replaced');
+      if (previous && previous.socketId !== socket.id) io.to(previous.socketId).emit('session:replaced');
       currentUser = username;
-      onlineUsers.set(username, socket.id);
-      socket.emit('users:update', [...onlineUsers.keys()]);
+      onlineUsers.set(username, {
+        socketId: socket.id,
+        device: ['mobile', 'tablet', 'desktop'].includes(device) ? device : 'desktop'
+      });
+      socket.emit('users:update', [...onlineUsers.entries()].map(([n, info]) => ({ name: n, device: info.device })));
       sendUsers(io);
     });
 
-    socket.on('call:request', ({ to, callId }) => {
-      const targetSocket = onlineUsers.get(to);
-      if (!currentUser || !targetSocket || to === currentUser) {
+    socket.on('call:request', ({ to, callId } = {}) => {
+      const caller = currentUser;
+      if (!caller || !callId || to === caller) {
         socket.emit('call:unavailable', { reason: 'User is offline or unavailable.' });
         return;
       }
-      if ([...activeCalls.values()].some((c) => c.caller === to || c.receiver === to)) {
-        socket.emit('call:unavailable', { reason: 'User is busy.' });
+      if (!onlineUsers.has(to) || userRoom.has(caller) || userRoom.has(to)) {
+        socket.emit('call:unavailable', { reason: 'User is offline or busy.' });
         return;
       }
-      activeCalls.set(callId, { callId, caller: currentUser, receiver: to, startedAt: null });
-      io.to(targetSocket).emit('call:incoming', { callId, from: currentUser });
+      const room = { callId, host: caller, participants: [caller], invitees: new Set([to]), startedAt: null };
+      rooms.set(callId, room);
+      userRoom.set(caller, callId);
+      emitToUser(io, to, 'call:incoming', { callId, from: caller });
       socket.emit('call:ringing', { callId, to });
     });
 
-    socket.on('call:accept', ({ callId }) => {
-      const call = activeCalls.get(callId);
-      if (!call || call.receiver !== currentUser) return;
-      call.startedAt = Date.now();
-      io.to(onlineUsers.get(call.caller) || '').emit('call:accepted', { callId });
+    socket.on('call:accept', ({ callId } = {}) => {
+      const room = rooms.get(callId);
+      if (!room || !currentUser || room.participants.includes(currentUser)) return;
+      if (room.participants.length >= MAX_PARTICIPANTS) {
+        socket.emit('call:unavailable', { reason: 'This call is full (5 participants).' });
+        return;
+      }
+      room.invitees.delete(currentUser);
+      room.participants.push(currentUser);
+      userRoom.set(currentUser, callId);
+      if (!room.startedAt) room.startedAt = Date.now();
+      // Everyone (including the joiner) learns the new participant list.
+      emitToRoom(io, room, 'call:peer-joined', { callId, participant: currentUser, participants: [...room.participants] });
     });
 
-    socket.on('call:reject', ({ callId }) => {
-      const call = activeCalls.get(callId);
-      if (!call || call.receiver !== currentUser) return;
-      io.to(onlineUsers.get(call.caller) || '').emit('call:rejected', { callId });
-      activeCalls.delete(callId);
-      saveCall({ caller: call.caller, receiver: call.receiver, status: 'rejected' });
+    socket.on('call:invite', ({ callId, to } = {}) => {
+      const room = rooms.get(callId);
+      if (!room || !currentUser || !room.participants.includes(currentUser)) return;
+      if (!onlineUsers.has(to) || to === currentUser || userRoom.has(to)) {
+        socket.emit('call:unavailable', { reason: `${to} is offline or busy.` });
+        return;
+      }
+      if (room.participants.length >= MAX_PARTICIPANTS) {
+        socket.emit('call:unavailable', { reason: 'This call is full (5 participants).' });
+        return;
+      }
+      room.invitees.add(to);
+      emitToUser(io, to, 'call:incoming', { callId, from: currentUser, group: true });
     });
 
-    socket.on('call:cancel', ({ callId }) => {
-      const call = activeCalls.get(callId);
-      if (!call || call.caller !== currentUser) return;
-      io.to(onlineUsers.get(call.receiver) || '').emit('call:cancelled', { callId });
-      activeCalls.delete(callId);
-      saveCall({ caller: call.caller, receiver: call.receiver, status: 'missed' });
+    socket.on('call:reject', ({ callId } = {}) => {
+      const room = rooms.get(callId);
+      if (!room || !currentUser || room.participants.includes(currentUser)) return;
+      room.invitees.delete(currentUser);
+      if (!room.startedAt) {
+        // Nobody has joined yet: the invite was declined, so end the ringing call.
+        emitToRoom(io, room, 'call:rejected', { callId });
+        for (const invitee of room.invitees) emitToUser(io, invitee, 'call:rejected', { callId });
+        rooms.delete(room.callId);
+        saveCall(room, 'rejected');
+      } else {
+        emitToRoom(io, room, 'call:invite-declined', { callId, from: currentUser });
+      }
     });
 
-    socket.on('call:end', ({ callId }) => {
-      const call = activeCalls.get(callId);
-      if (!call || ![call.caller, call.receiver].includes(currentUser)) return;
-      const other = call.caller === currentUser ? call.receiver : call.caller;
-      io.to(onlineUsers.get(other) || '').emit('call:ended', { callId });
-      activeCalls.delete(callId);
-      const endedAt = Date.now();
-      saveCall({
-        caller: call.caller,
-        receiver: call.receiver,
-        status: 'completed',
-        startedAt: call.startedAt ? new Date(call.startedAt) : undefined,
-        endedAt: new Date(endedAt),
-        durationSeconds: call.startedAt ? Math.max(0, Math.floor((endedAt - call.startedAt) / 1000)) : 0
-      });
+    socket.on('call:end', ({ callId } = {}) => {
+      const room = rooms.get(callId);
+      if (!room || !currentUser || !room.participants.includes(currentUser)) return;
+      leaveRoom(io, room, currentUser);
+    });
+
+    socket.on('chat:message', ({ callId, text } = {}) => {
+      const room = rooms.get(callId);
+      const clean = String(text || '').trim().slice(0, 500);
+      if (!room || !currentUser || !clean || !room.participants.includes(currentUser)) return;
+      const message = { callId, sender: currentUser, text: clean, createdAt: new Date().toISOString() };
+      emitToRoom(io, room, 'chat:message', message);
+      ChatMessage.create(message).catch((err) => console.error('Chat save failed:', err.message));
     });
 
     // WebRTC signaling: offer, answer and ICE candidates are relayed only.
     socket.on('webrtc:offer', ({ to, callId, offer }) => {
-      const id = onlineUsers.get(to);
-      if (id) io.to(id).emit('webrtc:offer', { from: currentUser, callId, offer });
+      if (!rooms.has(callId) || !roomIncludes(callId, currentUser)) return;
+      emitToUser(io, to, 'webrtc:offer', { from: currentUser, callId, offer });
     });
     socket.on('webrtc:answer', ({ to, callId, answer }) => {
-      const id = onlineUsers.get(to);
-      if (id) io.to(id).emit('webrtc:answer', { from: currentUser, callId, answer });
+      if (!rooms.has(callId) || !roomIncludes(callId, currentUser)) return;
+      emitToUser(io, to, 'webrtc:answer', { from: currentUser, callId, answer });
     });
     socket.on('webrtc:ice', ({ to, callId, candidate }) => {
-      const id = onlineUsers.get(to);
-      if (id) io.to(id).emit('webrtc:ice', { from: currentUser, callId, candidate });
+      emitToUser(io, to, 'webrtc:ice', { from: currentUser, callId, candidate });
     });
 
     socket.on('disconnect', () => {
-      if (currentUser && onlineUsers.get(currentUser) === socket.id) {
+      if (currentUser && onlineUsers.get(currentUser)?.socketId === socket.id) {
         onlineUsers.delete(currentUser);
-        for (const [callId, call] of activeCalls) {
-          if (call.caller === currentUser || call.receiver === currentUser) {
-            const other = call.caller === currentUser ? call.receiver : call.caller;
-            io.to(onlineUsers.get(other) || '').emit('call:ended', { callId });
-            activeCalls.delete(callId);
-          }
+        const roomId = userRoom.get(currentUser);
+        if (roomId) {
+          const room = rooms.get(roomId);
+          if (room) leaveRoom(io, room, currentUser);
         }
         sendUsers(io);
       }
     });
   });
+}
+
+function roomIncludes(callId, username) {
+  const room = rooms.get(callId);
+  return !!room && room.participants.includes(username);
 }
