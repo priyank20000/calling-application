@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { connectSocket, fetchCallHistory, SERVER_URL, detectDevice } from '../services/socket.js';
 import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
 import { createVoiceStream, voiceRatio, createVolumeBoost } from '../services/audioProcessor.js';
+import { incomingRingtone, requestNotificationPermission, showIncomingNotification } from '../services/ringtone.js';
 import { useAuth } from './AuthContext.jsx';
 
 const CallContext = createContext(null);
@@ -25,6 +26,8 @@ export function CallProvider({ children }) {
   const [messages, setMessages] = useState([]);
   const [volume, setVolume] = useState(100);
   const [voice, setVoice] = useState('natural');
+  const [denoise, setDenoise] = useState(true);
+  const [typingUsers, setTypingUsers] = useState([]);
 
   const socketRef = useRef(null);
   const peersRef = useRef(new Map()); // username -> peer state
@@ -35,6 +38,8 @@ export function CallProvider({ children }) {
   const boostRef = useRef(null);
   const voiceFxRef = useRef(null);
   const voiceSelRef = useRef('natural');
+  const denoiseRef = useRef(true);
+  const typingTimersRef = useRef({});
 
   useEffect(() => { callRef.current = call; }, [call]);
   useEffect(() => {
@@ -42,6 +47,10 @@ export function CallProvider({ children }) {
     if (voiceFxRef.current) voiceFxRef.current.setRatio(voiceRatio(voice));
   }, [voice]);
   useEffect(() => { boostRef.current?.setVolume(volume); }, [volume]);
+  useEffect(() => {
+    denoiseRef.current = denoise;
+    voiceFxRef.current?.setDenoise(denoise);
+  }, [denoise]);
 
   useEffect(() => {
     if (!call || call.phase !== 'active') return;
@@ -69,6 +78,8 @@ export function CallProvider({ children }) {
       setMessages([]);
       setCall({ callId, phase: 'incoming', participants: [name, from], inviter: from });
       setStatus(`${from} is calling you`);
+      incomingRingtone.start();
+      showIncomingNotification(from);
     };
 
     const onRinging = ({ to }) => {
@@ -148,7 +159,27 @@ export function CallProvider({ children }) {
     const onEnded = () => finishCall(false, 'Call ended');
     const onUnavailable = ({ reason }) => { setStatus(reason); setCall(null); };
     const onReplaced = () => { cleanupMedia(); setJoined(false); setStatus('You are calling from another device.'); };
-    const onChatMessage = (message) => setMessages(prev => [...prev, message]);
+    const onChatMessage = (message) => {
+      setMessages(prev => [...prev, message]);
+      if (message?.sender && message.sender !== name) {
+        clearTimeout(typingTimersRef.current[message.sender]);
+        setTypingUsers(prev => prev.filter(u => u !== message.sender));
+      }
+    };
+
+    const onTyping = ({ from, typing }) => {
+      if (!from || from === name) return;
+      setTypingUsers(prev => {
+        const without = prev.filter(u => u !== from);
+        return typing ? (without.includes(from) ? without : [...without, from]) : without;
+      });
+      clearTimeout(typingTimersRef.current[from]);
+      if (typing) {
+        typingTimersRef.current[from] = setTimeout(() => {
+          setTypingUsers(prev => prev.filter(u => u !== from));
+        }, 3000);
+      }
+    };
 
     socket.on('users:update', onUsers);
     socket.on('call:incoming', onIncoming);
@@ -165,6 +196,7 @@ export function CallProvider({ children }) {
     socket.on('call:unavailable', onUnavailable);
     socket.on('session:replaced', onReplaced);
     socket.on('chat:message', onChatMessage);
+    socket.on('chat:typing', onTyping);
     return () => {
       socket.off('users:update', onUsers); socket.off('call:incoming', onIncoming);
       socket.off('call:ringing', onRinging); socket.off('call:peer-joined', onPeerJoined);
@@ -175,6 +207,7 @@ export function CallProvider({ children }) {
       socket.off('call:cancelled', onCancelled); socket.off('call:ended', onEnded);
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
       socket.off('chat:message', onChatMessage);
+      socket.off('chat:typing', onTyping);
     };
   }, [joined, name]);
 
@@ -182,6 +215,11 @@ export function CallProvider({ children }) {
     alert(`Microphone error: ${e.message}`);
     finishCall(true);
   }
+
+  // The ringtone plays only while the receiver is being asked to accept.
+  useEffect(() => {
+    if (!call || call.phase !== 'incoming') incomingRingtone.stop();
+  }, [call?.phase, call]);
 
   async function ensureStream() {
     if (streamRef.current) return;
@@ -226,6 +264,7 @@ export function CallProvider({ children }) {
       const fx = await createVoiceStream(rawStream);
       voiceFxRef.current = fx;
       fx.setRatio(voiceRatio(voiceSelRef.current));
+      fx.setDenoise(denoiseRef.current);
       return fx.stream;
     } catch (err) {
       console.warn('Voice changer unavailable, sending natural voice:', err.message);
@@ -246,7 +285,10 @@ export function CallProvider({ children }) {
     peersRef.current.clear();
     streamRef.current = null;
     if (rawStreamRef.current) { rawStreamRef.current.getTracks().forEach(t => t.stop()); rawStreamRef.current = null; }
-    if (voiceFxRef.current) { for (const fx of voiceFxRef.current.values()) fx.close(); voiceFxRef.current = null; }
+    if (voiceFxRef.current) { voiceFxRef.current.close(); voiceFxRef.current = null; }
+    for (const timer of Object.values(typingTimersRef.current)) clearTimeout(timer);
+    typingTimersRef.current = {};
+    setTypingUsers([]);
     if (remoteAudioRef.current) { remoteAudioRef.current.srcObject = null; remoteAudioRef.current.muted = false; }
     if (boostRef.current) { boostRef.current.close(); boostRef.current = null; }
     setRemoteStreams({});
@@ -259,8 +301,15 @@ export function CallProvider({ children }) {
     if (notify && current) {
       socketRef.current?.emit(current.phase === 'incoming' ? 'call:reject' : 'call:end', { callId: current.callId });
     }
+    incomingRingtone.stop();
     cleanupMedia();
     setCall(null); setStatus(message);
+  }
+
+  function sendTyping(isTyping) {
+    const current = callRef.current;
+    if (!current || current.phase === 'incoming') return;
+    socketRef.current?.emit('chat:typing', { callId: current.callId, typing: !!isTyping });
   }
 
   function sendChat(text) {
@@ -279,6 +328,7 @@ export function CallProvider({ children }) {
     if (socketRef.current?.connected) return;
     const socket = connectSocket();
     socketRef.current = socket;
+    requestNotificationPermission();
     socket.on('connect', () => {
       socket.emit('user:join', { name: clean, device });
       setJoined(true); setStatus('You are online');
@@ -331,8 +381,9 @@ export function CallProvider({ children }) {
 
   const value = {
     name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
-    remoteStreams, remoteAudioRef, SERVER_URL,
-    logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, sendChat, inviteToCall
+    denoise, typingUsers, remoteStreams, remoteAudioRef, SERVER_URL,
+    logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, setDenoise,
+    sendChat, sendTyping, inviteToCall
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;

@@ -14,7 +14,7 @@ const DEVICE_ICONS = { mobile: Smartphone, tablet: Tablet, desktop: Monitor };
 export default function ActiveCall({ users }) {
   const {
     call, seconds, voice, setVoice, volume, setVolume, finishCall,
-    remoteStreams, inviteToCall, device
+    remoteStreams, inviteToCall, device, typingUsers
   } = useCall();
   const [chatOpen, setChatOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -31,7 +31,7 @@ export default function ActiveCall({ users }) {
   const canInvite = call.phase !== 'incoming' && call.participants.length < 5;
 
   return (
-    <div className="call-stage wide">
+    <div className={`call-stage wide ${call.phase === 'incoming' ? 'ringing' : ''}`}>
       <div className="call-top-label"><span className="pulse-dot" />{phaseLabel}</div>
 
       {call.phase === 'incoming' ? (
@@ -48,6 +48,9 @@ export default function ActiveCall({ users }) {
         </div>
       )}
       <p className="call-status">{statusLabel}</p>
+      {chatOpen && typingUsers.length > 0 && (
+        <p className="typing-banner"><span className="typing-dots"><i /><i /><i /></span>{typingUsers.length === 1 ? `${typingUsers[0]} is typing…` : `${typingUsers.join(', ')} are typing…`}</p>
+      )}
 
       <div className="call-controls">
         {call.phase === 'incoming' ? <IncomingCall />

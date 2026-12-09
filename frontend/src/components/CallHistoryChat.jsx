@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X, MessageCircle } from 'lucide-react';
 import { fetchCallChat } from '../services/socket.js';
+import { initials } from '../utils/format.js';
 
 export default function CallHistoryChat({ call, onClose }) {
   const [messages, setMessages] = useState([]);
@@ -27,8 +28,11 @@ export default function CallHistoryChat({ call, onClose }) {
           {!loading && messages.length === 0 && <p className="chat-empty">No messages were sent in this call.</p>}
           {messages.map(m => (
             <div key={m._id} className="chat-msg">
-              <span className="chat-sender">{m.sender}</span>
-              <p>{m.text}</p>
+              <span className="chat-msg-avatar avatar tiny">{initials(m.sender)}</span>
+              <div className="chat-msg-body">
+                <span className="chat-sender">{m.sender}</span>
+                <p>{m.text}</p>
+              </div>
             </div>
           ))}
         </div>

@@ -1,12 +1,15 @@
-// Real-time pitch shifting for the outgoing microphone stream.
-// A granular two-tap shifter runs in an AudioWorklet so the caller's voice is
-// changed before it is sent over WebRTC. Ratios above 1 raise the pitch
-// (female), below 1 lower it (male).
+// Real-time voice processing for the outgoing microphone stream.
+// An AudioWorklet applies granular pitch shifting (voice changer) plus a
+// simple spectral noise gate that suppresses steady background noise before
+// the audio is sent over WebRTC.
 
 const WORKLET_CODE = `
-class PitchShiftProcessor extends AudioWorkletProcessor {
+class VoiceFxProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
-    return [{ name: 'pitch', defaultValue: 1, minValue: 0.5, maxValue: 2, automationRate: 'k-rate' }];
+    return [
+      { name: 'pitch', defaultValue: 1, minValue: 0.5, maxValue: 2, automationRate: 'k-rate' },
+      { name: 'denoise', defaultValue: 1, minValue: 0, maxValue: 1, automationRate: 'k-rate' }
+    ];
   }
   constructor() {
     super();
@@ -14,7 +17,12 @@ class PitchShiftProcessor extends AudioWorkletProcessor {
     this.bufSize = 8192;
     this.buf = new Float32Array(this.bufSize);
     this.writeIdx = 0;
-    this.d = 0; // read offset relative to the write head, kept in [0, grain)
+    this.d = 0;
+    // Noise-gate state: tracks the rolling signal level and a slowly
+    // adapting noise floor so steady hums/fans get gated, speech passes.
+    this.envelope = 0;
+    this.noiseFloor = 0.001;
+    this.gate = 1;
   }
   process(inputs, outputs, params) {
     const input = inputs[0];
@@ -22,10 +30,26 @@ class PitchShiftProcessor extends AudioWorkletProcessor {
     if (!input || !input[0]) { out.fill(0); return true; }
     const inp = input[0];
     const r = params.pitch[0];
+    const dn = params.denoise[0] > 0.5;
     const grain = this.grain, buf = this.buf, bufSize = this.bufSize, half = grain / 2;
     let d = this.d;
     for (let i = 0; i < out.length; i++) {
-      buf[this.writeIdx] = inp[i];
+      let s = inp[i];
+
+      if (dn) {
+        const abs = Math.abs(s);
+        // Fast attack, slow release level follower.
+        this.envelope += (abs - this.envelope) * (abs > this.envelope ? 0.4 : 0.02);
+        // Noise floor creeps up on quiet frames, drops fast on loud ones.
+        if (this.envelope < this.noiseFloor * 2) this.noiseFloor += (this.envelope - this.noiseFloor) * 0.005;
+        else this.noiseFloor *= 0.9995;
+        const threshold = Math.max(this.noiseFloor * 3.2, 0.004);
+        const target = this.envelope > threshold ? 1 : 0;
+        this.gate += (target - this.gate) * (target > this.gate ? 0.5 : 0.06);
+        s *= this.gate;
+      }
+
+      buf[this.writeIdx] = s;
       const d2 = d < half ? d + half : d - half;
       const iA = ((this.writeIdx - Math.floor(d)) % bufSize + bufSize) % bufSize;
       const iB = ((this.writeIdx - Math.floor(d2)) % bufSize + bufSize) % bufSize;
@@ -41,7 +65,7 @@ class PitchShiftProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('pitch-shift', PitchShiftProcessor);
+registerProcessor('voice-fx', VoiceFxProcessor);
 `;
 
 const workletUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
@@ -60,7 +84,7 @@ export async function createVoiceStream(rawStream) {
   const ctx = new AudioContext();
   try {
     await ctx.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(ctx, 'pitch-shift', { outputChannelCount: [1] });
+    const node = new AudioWorkletNode(ctx, 'voice-fx', { outputChannelCount: [1] });
     const source = ctx.createMediaStreamSource(rawStream);
     const dest = ctx.createMediaStreamDestination();
     source.connect(node);
@@ -69,6 +93,7 @@ export async function createVoiceStream(rawStream) {
     return {
       stream: dest.stream,
       setRatio(ratio) { node.parameters.get('pitch').value = ratio; },
+      setDenoise(on) { node.parameters.get('denoise').value = on ? 1 : 0; },
       close() { return ctx.close().catch(() => {}); }
     };
   } catch (err) {
