@@ -60,7 +60,12 @@ export function CallProvider({ children }) {
 
   useEffect(() => {
     if (!joined) return;
-    fetchCallHistory(name).then(setHistory).catch(() => { });
+    // Refetch whenever `call` flips (start/end). The slight delay after a call
+    // ends gives the backend time to persist the record before we read it.
+    const t = setTimeout(() => {
+      fetchCallHistory(name).then(setHistory).catch(() => { });
+    }, call ? 0 : 600);
+    return () => clearTimeout(t);
   }, [joined, name, call]);
 
   useEffect(() => {

@@ -1,6 +1,10 @@
 import { useState } from 'react';
-import { Mail, Lock, User, Eye, EyeOff, UserPlus, ArrowLeft, AlertCircle, CheckCircle2, Headphones } from 'lucide-react';
-import { useAuth } from '../context/AuthContext.jsx';
+import { Mail, Lock, User, Eye, EyeOff, UserPlus, ArrowLeft } from 'lucide-react';
+import { useAuth } from '@/context/AuthContext.jsx';
+import { Button } from '@/components/ui/button.jsx';
+import { Input, Field, PasswordInput } from '@/components/ui/input.jsx';
+import { AuthShell, AuthAlert } from '@/components/AuthShell.jsx';
+import { cn } from '@/lib/utils';
 
 export default function Register({ goLogin }) {
   const { register } = useAuth();
@@ -40,112 +44,87 @@ export default function Register({ goLogin }) {
     }
   }
 
+  const pwWrap = (hasError) =>
+    cn(
+      'flex h-11 items-center rounded-[var(--radius-sm)] border border-line bg-surface-1 pl-10 pr-2 transition-colors focus-within:border-accent-500/70 focus-within:ring-4 focus-within:ring-accent-500/10',
+      hasError && 'border-danger'
+    );
+
   return (
-    <div className="auth-screen">
-      <div className="auth-card">
-        <div className="auth-brand">
-          <div className="brand-mark"><Headphones size={26} /></div>
-          <div className="wordmark">wave<span>.</span></div>
-        </div>
-
-        <h1>Create account</h1>
-        <p className="auth-sub">Join wave and start calling in seconds.</p>
-
-        {error && (
-          <div className="auth-alert" role="alert">
-            <AlertCircle size={17} />
-            <span>{error}</span>
-          </div>
-        )}
-        {success && (
-          <div className="auth-alert success" role="status">
-            <CheckCircle2 size={17} />
-            <span>{success}</span>
-          </div>
-        )}
-
-        <form onSubmit={onSubmit} noValidate>
-          <label className="auth-field">
-            <span className="auth-label">Full name</span>
-            <div className={`auth-input-wrap ${fieldErrors.fullName ? 'has-error' : ''}`}>
-              <User size={17} className="auth-input-icon" />
-              <input
-                type="text"
-                value={fullName}
-                onChange={e => setFullName(e.target.value)}
-                placeholder="Your name"
-                autoComplete="name"
-              />
-            </div>
-            {fieldErrors.fullName && <span className="auth-field-error">{fieldErrors.fullName}</span>}
-          </label>
-
-          <label className="auth-field">
-            <span className="auth-label">Email address</span>
-            <div className={`auth-input-wrap ${fieldErrors.email ? 'has-error' : ''}`}>
-              <Mail size={17} className="auth-input-icon" />
-              <input
-                type="email"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                autoComplete="email"
-              />
-            </div>
-            {fieldErrors.email && <span className="auth-field-error">{fieldErrors.email}</span>}
-          </label>
-
-          <label className="auth-field">
-            <span className="auth-label">Password</span>
-            <div className={`auth-input-wrap ${fieldErrors.password ? 'has-error' : ''}`}>
-              <Lock size={17} className="auth-input-icon" />
-              <input
-                type={showPassword ? 'text' : 'password'}
+    <AuthShell title="Create account" subtitle="Join wave and start calling in seconds.">
+      <div className="mt-6 space-y-4">
+        {error && <AuthAlert>{error}</AuthAlert>}
+        {success && <AuthAlert tone="success">{success}</AuthAlert>}
+        <form onSubmit={onSubmit} noValidate className="space-y-4">
+          <Field label="Full name" error={fieldErrors.fullName} icon={User}>
+            <Input
+              type="text"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Your name"
+              autoComplete="name"
+              className={cn('pl-10', fieldErrors.fullName && 'border-danger')}
+            />
+          </Field>
+          <Field label="Email address" error={fieldErrors.email} icon={Mail}>
+            <Input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              autoComplete="email"
+              className={cn('pl-10', fieldErrors.email && 'border-danger')}
+            />
+          </Field>
+          <Field label="Password" error={fieldErrors.password} icon={Lock}>
+            <div className={pwWrap(fieldErrors.password)}>
+              <PasswordInput
+                show={showPassword}
                 value={password}
-                onChange={e => setPassword(e.target.value)}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 6 characters"
                 autoComplete="new-password"
               />
               <button
                 type="button"
-                className="auth-eye"
-                onClick={() => setShowPassword(s => !s)}
+                className="grid h-8 w-8 place-items-center rounded-full text-ink-3 transition-colors hover:text-ink-1"
+                onClick={() => setShowPassword((s) => !s)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
-                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </div>
-            {fieldErrors.password && <span className="auth-field-error">{fieldErrors.password}</span>}
-          </label>
-
-          <label className="auth-field">
-            <span className="auth-label">Confirm password</span>
-            <div className={`auth-input-wrap ${fieldErrors.confirmPassword ? 'has-error' : ''}`}>
-              <Lock size={17} className="auth-input-icon" />
-              <input
-                type={showPassword ? 'text' : 'password'}
+          </Field>
+          <Field label="Confirm password" error={fieldErrors.confirmPassword} icon={Lock}>
+            <div className={pwWrap(fieldErrors.confirmPassword)}>
+              <PasswordInput
+                show={showPassword}
                 value={confirmPassword}
-                onChange={e => setConfirmPassword(e.target.value)}
+                onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Repeat your password"
                 autoComplete="new-password"
               />
             </div>
-            {fieldErrors.confirmPassword && <span className="auth-field-error">{fieldErrors.confirmPassword}</span>}
-          </label>
-
-          <button type="submit" className="auth-submit" disabled={loading}>
-            {loading ? <span className="auth-spinner" /> : <UserPlus size={18} />}
-            <span>{loading ? 'Creating account…' : 'Create account'}</span>
-          </button>
+          </Field>
+          <Button type="submit" size="lg" className="w-full" disabled={loading}>
+            {loading ? <Spinner /> : <UserPlus size={17} />}
+            {loading ? 'Creating account…' : 'Create account'}
+          </Button>
         </form>
-
-        <div className="auth-alt">
-          <span>Already have an account?</span>
-          <button className="auth-link" onClick={goLogin}>
-            Log in <ArrowLeft size={15} />
-          </button>
-        </div>
       </div>
-    </div>
+      <div className="mt-6 flex items-center justify-center gap-2 border-t border-line pt-5 text-[13.5px] text-ink-2">
+        <span>Already have an account?</span>
+        <button
+          className="inline-flex items-center gap-1.5 font-semibold text-accent-600 transition-colors hover:text-accent-500 dark:text-accent-300"
+          onClick={goLogin}
+        >
+          <ArrowLeft size={14} /> Log in
+        </button>
+      </div>
+    </AuthShell>
   );
+}
+
+function Spinner() {
+  return <span className="h-4 w-4 animate-[spin_0.7s_linear_infinite] rounded-full border-2 border-white/30 border-t-white" />;
 }
