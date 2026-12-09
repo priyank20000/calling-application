@@ -1,12 +1,10 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import cookieParser from 'cookie-parser';
 import User from '../models/User.js';
 import mongoose from 'mongoose';
 
 const router = Router();
-router.use(cookieParser());
 
 const JWT_SECRET = process.env.JWT_SECRET || 'wave-dev-secret-change-me';
 const COOKIE_NAME = 'wave_token';

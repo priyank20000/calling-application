@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import { Server } from 'socket.io';
 import { connectDatabase } from './config/db.js';
 import apiRoutes from './routes/apiRoutes.js';
@@ -14,6 +15,7 @@ const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
 
 app.use(cors({ origin: allowedOrigin, credentials: true }));
 app.use(express.json());
+app.use(cookieParser());
 app.use('/api/auth', authRoutes);
 app.use('/api', requireAuth, apiRoutes);
 
