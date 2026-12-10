@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import {
   Mic, MicOff, PhoneOff, MessageSquare, UserPlus, Volume2, AudioWaveform,
-  AudioLines, Signal, Video, MonitorUp, X, Disc
+  AudioLines, Signal, Video, MonitorUp, X, Disc, Square
 } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { VOICES } from '@/services/audioProcessor.js';
@@ -54,22 +54,29 @@ function DockButton({ icon: Icon, label, active, danger, onClick, disabled, clas
 
 function VolumeControl() {
   const { volume, setVolume } = useCall();
+  const pct = (Math.min(volume, 200) / 200) * 100;
   return (
     <div className="flex h-12 w-[104px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-full bg-white/[0.08] px-3.5">
       <div className="flex w-full items-center gap-1.5">
         <Volume2 size={13} className="shrink-0 text-zinc-400" />
-        <input
-          type="range"
-          min={0}
-          max={200}
-          step={5}
-          value={volume}
-          onChange={(e) => setVolume(Number(e.target.value))}
-          aria-label="Call volume"
-          className="h-1 w-full min-w-0 cursor-pointer appearance-none rounded-full outline-none
-            [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white
-            [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white"
-        />
+        <div className="relative flex min-w-0 flex-1 items-center">
+          <div className="pointer-events-none absolute left-0 right-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-zinc-600">
+            <div className="h-full rounded-full bg-accent-400" style={{ width: `${pct}%` }} />
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={200}
+            step={5}
+            value={volume}
+            onChange={(e) => setVolume(Number(e.target.value))}
+            aria-label="Call volume"
+            className="h-1 w-full cursor-pointer appearance-none rounded-full bg-transparent outline-none
+              [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border [&::-webkit-slider-thumb]:border-zinc-300 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow
+              [&::-moz-range-thumb]:h-3 [&::-moz-range-thumb]:w-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border [&::-moz-range-thumb]:border-zinc-300 [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:shadow
+              [&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-transparent"
+          />
+        </div>
       </div>
       <span className="text-[8.5px] font-semibold text-zinc-400">{volume}%</span>
     </div>
@@ -103,13 +110,12 @@ function VoicePicker() {
 export default function ActiveCall({ users }) {
   const {
     call, seconds, denoise, setDenoise, muted, toggleMute, finishCall,
-    remoteStreams, inviteToCall, typingUsers
+    remoteStreams, activeSpeakers, inviteToCall, typingUsers,
+    cameraStream, screenStream, recording, recordingSeconds,
+    toggleCamera, toggleScreenShare, toggleRecording
   } = useCall();
   const [chatOpen, setChatOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [localVideo, setLocalVideo] = useState(false);
-  const [screenShare, setScreenShare] = useState(false);
 
   if (!call) return null;
 
@@ -142,9 +148,23 @@ export default function ActiveCall({ users }) {
         ) : (
           <div className={cn('mx-auto grid w-full max-w-[600px] gap-2.5 sm:gap-3', isGroup ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
             {call.participants.map((p) => (
-              <ParticipantTile key={p} peer={p} stream={remoteStreams[p]} />
+              <ParticipantTile key={p} peer={p} stream={remoteStreams[p]} speaking={activeSpeakers.includes(p)} />
             ))}
           </div>
+        )}
+        {cameraStream && (
+          <video
+            autoPlay playsInline muted
+            className="mx-auto mt-1 h-[180px] w-[min(320px,90%)] rounded-[var(--radius-md)] border border-accent-500/40 bg-black object-cover shadow-[var(--shadow-card)]"
+            ref={(el) => { if (el && el.srcObject !== cameraStream) el.srcObject = cameraStream; }}
+          />
+        )}
+        {screenStream && (
+          <video
+            autoPlay playsInline muted
+            className="mx-auto mt-1 max-h-[26dvh] w-[min(560px,94%)] rounded-[var(--radius-md)] border border-sky-accent/40 bg-black object-contain shadow-[var(--shadow-card)]"
+            ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
+          />
         )}
         {statusLabel && <p className="text-sm text-zinc-400">{statusLabel}</p>}
         {chatOpen && typingUsers.length > 0 && (
@@ -167,10 +187,10 @@ export default function ActiveCall({ users }) {
           ) : call.phase === 'active' ? (
             <>
               <DockButton icon={muted ? MicOff : Mic} label={muted ? 'Unmute' : 'Mute'} active={muted} onClick={toggleMute} />
-              <DockButton icon={Video} label="Camera" active={localVideo} onClick={() => setLocalVideo((v) => !v)} title="Camera preview is not available in audio-only calls" />
-              <DockButton icon={MonitorUp} label="Share" active={screenShare} onClick={() => setScreenShare((v) => !v)} title="Screen share is not available in audio-only calls" />
+              <DockButton icon={Video} label="Camera" active={!!cameraStream} onClick={toggleCamera} title="Share your camera video" />
+              <DockButton icon={MonitorUp} label="Share" active={!!screenStream} onClick={toggleScreenShare} title="Share your screen with everyone on the call" />
               <DockButton icon={AudioLines} label={denoise ? 'Noise on' : 'Noise off'} active={denoise} onClick={() => setDenoise((d) => !d)} />
-              <DockButton icon={Disc} label={recording ? 'Rec on' : 'Record'} active={recording} onClick={() => setRecording((r) => !r)} title="Recording indicator only — nothing is stored" />
+              <DockButton icon={recording ? Square : Disc} label={recording ? `Stop ${formatTime(recordingSeconds)}` : 'Record'} active={recording} onClick={toggleRecording} title={recording ? 'Stop and save the recording' : 'Record the call audio (and screen if shared)'} />
               <DockButton icon={MessageSquare} label="Chat" active={chatOpen} onClick={() => setChatOpen((o) => !o)} />
               <DockButton icon={UserPlus} label="Invite" active={inviteOpen} onClick={() => setInviteOpen((o) => !o)} disabled={!canInvite} />
               <div className="hidden sm:flex sm:items-center sm:gap-2.5">

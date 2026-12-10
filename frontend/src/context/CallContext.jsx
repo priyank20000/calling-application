@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { connectSocket, fetchCallHistory, SERVER_URL, detectDevice } from '../services/socket.js';
 import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
-import { createVoiceStream, voiceRatio, createVolumeBoost } from '../services/audioProcessor.js';
+import { createVoiceStream, voiceRatio, createVolumeBoost, createVolumeDetector } from '../services/audioProcessor.js';
 import { incomingRingtone, requestNotificationPermission, showIncomingNotification } from '../services/ringtone.js';
 import { useAuth } from './AuthContext.jsx';
 
@@ -28,6 +28,11 @@ export function CallProvider({ children }) {
   const [voice, setVoice] = useState('natural');
   const [denoise, setDenoise] = useState(true);
   const [typingUsers, setTypingUsers] = useState([]);
+  const [activeSpeakers, setActiveSpeakers] = useState([]);
+  const [cameraStream, setCameraStream] = useState(null);
+  const [screenStream, setScreenStream] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
 
   const socketRef = useRef(null);
   const peersRef = useRef(new Map()); // username -> peer state
@@ -40,6 +45,14 @@ export function CallProvider({ children }) {
   const voiceSelRef = useRef('natural');
   const denoiseRef = useRef(true);
   const typingTimersRef = useRef({});
+  const cameraStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const recorderRef = useRef(null);
+  const recordChunksRef = useRef([]);
+  const recordCtxRef = useRef(null);
+  const attachedStreamsRef = useRef(new Set());
+  const remoteStreamsRef = useRef({});
+  const speakerAnalyzersRef = useRef(new Map());
 
   useEffect(() => { callRef.current = call; }, [call]);
   useEffect(() => {
@@ -51,6 +64,14 @@ export function CallProvider({ children }) {
     denoiseRef.current = denoise;
     voiceFxRef.current?.setDenoise(denoise);
   }, [denoise]);
+
+  useEffect(() => { remoteStreamsRef.current = remoteStreams; }, [remoteStreams]);
+
+  useEffect(() => {
+    if (!recording) { setRecordingSeconds(0); return; }
+    const timer = setInterval(() => setRecordingSeconds(s => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [recording]);
 
   useEffect(() => {
     if (!call || call.phase !== 'active') return;
@@ -132,6 +153,8 @@ export function CallProvider({ children }) {
           peer.pc = pc;
           peersRef.current.set(from, peer);
           streamRef.current.getTracks().forEach(track => pc.addTrack(track, streamRef.current));
+          const videoTrack = currentVideoTrack();
+          if (videoTrack) pc.addTrack(videoTrack, streamRef.current);
         }
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
         const answer = await pc.createAnswer();
@@ -230,6 +253,31 @@ export function CallProvider({ children }) {
     if (streamRef.current) return;
     const raw = await getMicrophone();
     streamRef.current = await prepareStream(raw);
+    startSpeakerDetection(name, raw);
+  }
+
+  function setSpeakerActive(speaker, active) {
+    setActiveSpeakers((current) => {
+      if (active && !current.includes(speaker)) return [...current, speaker];
+      if (!active) return current.filter((currentSpeaker) => currentSpeaker !== speaker);
+      return current;
+    });
+  }
+
+  function startSpeakerDetection(speaker, stream) {
+    const existing = speakerAnalyzersRef.current.get(speaker);
+    if (existing?.streamId === stream.id) return;
+    existing?.stop();
+    const stop = createVolumeDetector(stream, (speaking) => setSpeakerActive(speaker, speaking));
+    speakerAnalyzersRef.current.set(speaker, { streamId: stream.id, stop });
+  }
+
+  function stopSpeakerDetection(speaker) {
+    const analyzer = speakerAnalyzersRef.current.get(speaker);
+    if (!analyzer) return;
+    analyzer.stop();
+    speakerAnalyzersRef.current.delete(speaker);
+    setSpeakerActive(speaker, false);
   }
 
   // Initiate (isInitiator) or prepare (receiver) a peer connection.
@@ -244,6 +292,8 @@ export function CallProvider({ children }) {
     });
     peersRef.current.set(peerName, peer);
     streamRef.current.getTracks().forEach(track => peer.pc.addTrack(track, streamRef.current));
+    const videoTrack = currentVideoTrack();
+    if (videoTrack) peer.pc.addTrack(videoTrack, streamRef.current);
     if (isInitiator) {
       const offer = await peer.pc.createOffer();
       await peer.pc.setLocalDescription(offer);
@@ -253,6 +303,9 @@ export function CallProvider({ children }) {
 
   function attachRemoteStream(peerName, stream) {
     setRemoteStreams(prev => ({ ...prev, [peerName]: stream }));
+    startSpeakerDetection(peerName, stream);
+    if (attachedStreamsRef.current.has(stream.id)) return; // a second track of the same stream re-fires ontrack
+    attachedStreamsRef.current.add(stream.id);
     try {
       if (!boostRef.current) boostRef.current = createVolumeBoost(volume);
       boostRef.current.attach(stream);
@@ -282,13 +335,22 @@ export function CallProvider({ children }) {
     const peer = peersRef.current.get(peerName);
     if (!peer) return;
     if (peer.pc) { peer.pc.ontrack = null; peer.pc.close(); }
+    stopSpeakerDetection(peerName);
     peersRef.current.delete(peerName);
   }
 
   function cleanupMedia() {
     for (const peerName of [...peersRef.current.keys()]) closePeer(peerName);
     peersRef.current.clear();
+    for (const speaker of speakerAnalyzersRef.current.keys()) stopSpeakerDetection(speaker);
+    speakerAnalyzersRef.current.clear();
+    setActiveSpeakers([]);
     streamRef.current = null;
+    if (cameraStreamRef.current) { cameraStreamRef.current.getTracks().forEach(t => t.stop()); cameraStreamRef.current = null; setCameraStream(null); }
+    if (screenStreamRef.current) { screenStreamRef.current.getTracks().forEach(t => t.stop()); screenStreamRef.current = null; setScreenStream(null); }
+    if (recorderRef.current) { if (recorderRef.current.state !== 'inactive') recorderRef.current.stop(); recorderRef.current = null; }
+    setRecording(false); setRecordingSeconds(0);
+    attachedStreamsRef.current.clear();
     if (rawStreamRef.current) { rawStreamRef.current.getTracks().forEach(t => t.stop()); rawStreamRef.current = null; }
     if (voiceFxRef.current) { voiceFxRef.current.close(); voiceFxRef.current = null; }
     for (const timer of Object.values(typingTimersRef.current)) clearTimeout(timer);
@@ -384,11 +446,144 @@ export function CallProvider({ children }) {
     setMuted(next);
   }
 
+  // The one video track we send (screen share wins over camera), or null.
+  function currentVideoTrack() {
+    return screenStreamRef.current?.getVideoTracks()[0] || cameraStreamRef.current?.getVideoTracks()[0] || null;
+  }
+
+  // Push a video track into every live peer connection. Reuses an existing
+  // video sender (no renegotiation needed); otherwise adds one and re-offers.
+  function applyVideoTrackToPeers(track) {
+    for (const [peerName, peer] of peersRef.current.entries()) {
+      const pc = peer.pc;
+      if (!pc) continue;
+      const senders = pc.getSenders();
+      const videoSender = senders.find((s) => s.track?.kind === 'video');
+      if (videoSender) { videoSender.replaceTrack(track); continue; }
+      const freeSender = senders.find((s) => !s.track);
+      if (freeSender) { freeSender.replaceTrack(track); continue; }
+      if (!track) continue;
+      pc.addTrack(track, streamRef.current || new MediaStream([track]));
+      renegotiatePeer(peerName, pc);
+    }
+  }
+
+  async function renegotiatePeer(peerName, pc) {
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      socketRef.current?.emit('webrtc:offer', { to: peerName, callId: callRef.current?.callId, offer: pc.localDescription });
+    } catch (e) {
+      console.warn('Video renegotiation failed:', e.message);
+    }
+  }
+
+  async function toggleCamera() {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach(t => t.stop());
+      cameraStreamRef.current = null;
+      setCameraStream(null);
+      applyVideoTrackToPeers(currentVideoTrack());
+      return;
+    }
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      cameraStreamRef.current = s;
+      setCameraStream(s);
+      s.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (cameraStreamRef.current === s) {
+          cameraStreamRef.current = null;
+          setCameraStream(null);
+          applyVideoTrackToPeers(currentVideoTrack());
+        }
+      });
+      applyVideoTrackToPeers(s.getVideoTracks()[0] || null);
+      setStatus('Camera on');
+    } catch (e) {
+      setStatus(`Camera unavailable: ${e.message}`);
+    }
+  }
+
+  async function toggleScreenShare() {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach(t => t.stop());
+      screenStreamRef.current = null;
+      setScreenStream(null);
+      applyVideoTrackToPeers(currentVideoTrack());
+      setStatus('Screen share stopped');
+      return;
+    }
+    try {
+      const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      screenStreamRef.current = s;
+      setScreenStream(s);
+      s.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (screenStreamRef.current === s) {
+          screenStreamRef.current = null;
+          setScreenStream(null);
+          applyVideoTrackToPeers(currentVideoTrack());
+        }
+      });
+      applyVideoTrackToPeers(s.getVideoTracks()[0] || null);
+      setStatus('Sharing your screen');
+    } catch (e) {
+      setStatus('Screen share was cancelled or is unavailable.');
+    }
+  }
+
+  async function toggleRecording() {
+    if (recorderRef.current) {
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (recorder.state !== 'inactive') recorder.stop();
+      return;
+    }
+    if (!callRef.current) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const dest = ctx.createMediaStreamDestination();
+      const connectSource = (stream) => {
+        try { ctx.createMediaStreamSource(stream).connect(dest); } catch { /* stream already closed */ }
+      };
+      connectSource(rawStreamRef.current);
+      Object.values(remoteStreamsRef.current).forEach(connectSource);
+      const videoTracks = screenStreamRef.current?.getVideoTracks() || [];
+      const mixed = new MediaStream([...dest.stream.getAudioTracks(), ...videoTracks]);
+      const recorder = new MediaRecorder(mixed);
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) recordChunksRef.current.push(e.data); };
+      recorder.onstop = () => {
+        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        recordChunksRef.current = [];
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `wave-call-${new Date().toISOString().replace(/[:.]/g, '-')}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        setStatus('Recording saved to your downloads.');
+        recordCtxRef.current?.close().catch(() => {});
+        recordCtxRef.current = null;
+      };
+      recorder.start(1000);
+      recorderRef.current = recorder;
+      recordCtxRef.current = ctx;
+      setRecording(true);
+      setStatus('Recording started');
+    } catch (e) {
+      recordCtxRef.current?.close().catch(() => {});
+      recordCtxRef.current = null;
+      setStatus(`Recording is not available: ${e.message}`);
+    }
+  }
+
   const value = {
     name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
-    denoise, typingUsers, remoteStreams, remoteAudioRef, SERVER_URL,
+    denoise, typingUsers, activeSpeakers, remoteStreams, remoteAudioRef, SERVER_URL,
+    cameraStream, screenStream, recording, recordingSeconds,
     logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, setDenoise,
-    sendChat, sendTyping, inviteToCall
+    sendChat, sendTyping, inviteToCall, toggleCamera, toggleScreenShare, toggleRecording
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;

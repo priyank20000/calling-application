@@ -121,3 +121,50 @@ export function createVolumeBoost(volumePercent) {
     close() { return ctx.close().catch(() => {}); }
   };
 }
+
+export function createVolumeDetector(stream, onSpeaking) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx || !stream?.getAudioTracks().length) return () => {};
+
+  try {
+    const ctx = new AudioCtx();
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.75;
+    const samples = new Uint8Array(analyser.fftSize);
+    let speaking = false;
+    let frame = 0;
+
+    source.connect(analyser);
+
+    const detect = () => {
+      analyser.getByteTimeDomainData(samples);
+      let total = 0;
+      for (const sample of samples) {
+        const normalized = (sample - 128) / 128;
+        total += normalized * normalized;
+      }
+      const rms = Math.sqrt(total / samples.length);
+      const nextSpeaking = speaking ? rms > 0.022 : rms > 0.04;
+      if (nextSpeaking !== speaking) {
+        speaking = nextSpeaking;
+        onSpeaking(speaking);
+      }
+      frame = requestAnimationFrame(detect);
+    };
+
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    frame = requestAnimationFrame(detect);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      source.disconnect();
+      analyser.disconnect();
+      if (speaking) onSpeaking(false);
+      ctx.close().catch(() => {});
+    };
+  } catch {
+    return () => {};
+  }
+}
