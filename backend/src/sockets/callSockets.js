@@ -1,11 +1,17 @@
 import Call from '../models/Call.js';
 import ChatMessage from '../models/ChatMessage.js';
+import DirectMessage from '../models/DirectMessage.js';
 
 const MAX_PARTICIPANTS = 5;
 const RING_TIMEOUT_MS = 60_000;
 const DEVICES = new Set(['mobile', 'tablet', 'desktop']);
 const NAME_MAX = 24;
 const CHAT_MAX = 500;
+const DM_MAX = 500;
+// Keeps a call alive across a browser reload: the disconnecting socket gets
+// this long to rejoin before the room is torn down.
+const DISCONNECT_GRACE_MS = 60_000;
+const DM_FLUSH_MS = 2_000;
 
 // Socket identity comes from the client's `user:join` event because the
 // frontend does not perform a Socket.IO auth handshake; it is sanitized here.
@@ -31,6 +37,25 @@ async function saveCallRecord(room, status) {
 
 function saveChatMessage(message) {
   ChatMessage.create(message).catch((err) => console.error('Chat save failed:', err.message));
+}
+
+const dmWrites = new Map(); // "from|to" -> { text, timer }
+
+// Debounced so a burst of messages only pays one write per direction.
+function saveDirectMessage(message) {
+  const key = `${message.from}|${message.to}`;
+  const existing = dmWrites.get(key);
+  if (existing) {
+    existing.text = message.text;
+    return;
+  }
+  const entry = { text: message.text, timer: null };
+  entry.timer = setTimeout(() => {
+    dmWrites.delete(key);
+    DirectMessage.create({ from: message.from, to: message.to, text: entry.text })
+      .catch((err) => console.error('DM save failed:', err.message));
+  }, DM_FLUSH_MS);
+  dmWrites.set(key, entry);
 }
 
 /* ---------------- presence: online users, O(1) name<->socket lookups ---------------- */
@@ -79,6 +104,7 @@ class Presence {
 class CallRoom {
   #participants = new Set(); // insertion order preserved for payloads
   #ringTimer = null;
+  #graceTimers = new Map();  // username -> pending leave timer
 
   constructor(callId, host) {
     this.callId = callId;
@@ -106,6 +132,27 @@ class CallRoom {
   clearRingTimer() {
     if (this.#ringTimer) { clearTimeout(this.#ringTimer); this.#ringTimer = null; }
   }
+
+  // While a reloading user is reconnected, their departure is on hold.
+  armLeaveGrace(name, onExpire) {
+    this.clearLeaveGrace(name);
+    const timer = setTimeout(() => {
+      this.#graceTimers.delete(name);
+      onExpire();
+    }, DISCONNECT_GRACE_MS);
+    this.#graceTimers.set(name, timer);
+  }
+
+  clearLeaveGrace(name) {
+    const timer = this.#graceTimers.get(name);
+    if (timer) { clearTimeout(timer); this.#graceTimers.delete(name); }
+  }
+
+  destroy() {
+    this.clearRingTimer();
+    for (const timer of this.#graceTimers.values()) clearTimeout(timer);
+    this.#graceTimers.clear();
+  }
 }
 
 /* ---------------- registry: rooms + per-user room index ---------------- */
@@ -125,7 +172,7 @@ class CallRegistry {
   delete(callId) {
     const room = this.#rooms.get(callId);
     if (!room) return;
-    room.clearRingTimer();
+    room.destroy();
     this.#rooms.delete(callId);
     for (const p of room.participants) {
       if (this.#roomByUser.get(p) === callId) this.#roomByUser.delete(p);
@@ -155,6 +202,8 @@ class CallController {
   get handlers() {
     return {
       'user:join': (p) => this.onUserJoin(p),
+      'dm:send': (p) => this.onDmSend(p),
+      'call:rejoin': (p) => this.onCallRejoin(p),
       'call:request': (p) => this.onCallRequest(p),
       'call:accept': (p) => this.onCallAccept(p),
       'call:invite': (p) => this.onCallInvite(p),
@@ -205,6 +254,30 @@ class CallController {
     this.user = username;
     if (replacedSocketId) this.io.to(replacedSocketId).emit('session:replaced');
     this.io.emit('users:update', this.presence.list);
+  }
+
+  onDmSend({ to, text } = {}) {
+    const user = this.user;
+    const clean = String(text ?? '').trim().slice(0, DM_MAX);
+    if (!user || !to || to === user || !clean || !this.presence.isOnline(to)) return;
+    const message = { from: user, to, text: clean, createdAt: new Date().toISOString() };
+    this.emitToUser(to, 'dm:message', message);
+    this.socket.emit('dm:sent', message);
+    saveDirectMessage(message);
+  }
+
+  // Sent right after user:join when the reload happened mid-call. Re-admits
+  // the user into the room they never left (their socket did), so WebRTC
+  // renegotiation can resume without dropping the other side.
+  onCallRejoin({ callId } = {}) {
+    const user = this.user;
+    const room = this.registry.get(callId);
+    if (!user || !room || !room.hasParticipant(user)) return;
+    room.clearLeaveGrace(user);
+    this.registry.setUserRoom(user, callId);
+    if (room.wasStarted) {
+      this.emitToRoom(room, 'call:peer-rejoined', { callId, participant: user, participants: room.participants });
+    }
   }
 
   /* ----- call lifecycle ----- */
@@ -294,6 +367,7 @@ class CallController {
   // A participant leaves (or disconnects). Ends the room when fewer than 2 remain.
   leaveRoom(room, username) {
     const wasStarted = room.wasStarted;
+    room.clearLeaveGrace(username);
     room.removeParticipant(username);
     room.invitees.delete(username);
     this.registry.clearUserRoom(username, room.callId);
@@ -379,7 +453,17 @@ class CallController {
     const name = this.presence.removeBySocket(this.socket.id);
     if (!name) return;
     const room = this.registry.roomOfUser(name);
-    if (room) this.leaveRoom(room, name);
+    if (room && room.hasParticipant(name) && room.wasStarted) {
+      // Likely a reload: hold the seat open so the next user:join +
+      // call:rejoin can resume instead of ending the call for everyone.
+      room.armLeaveGrace(name, () => {
+        if (this.registry.get(room.callId) === room && room.hasParticipant(name)) {
+          this.leaveRoom(room, name);
+        }
+      });
+    } else if (room) {
+      this.leaveRoom(room, name);
+    }
     this.io.emit('users:update', this.presence.list);
   }
 }

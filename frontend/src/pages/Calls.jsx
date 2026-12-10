@@ -1,97 +1,33 @@
 import { useState } from 'react';
-import { AudioWaveform, Users, Factory as History, Settings, LogOut, Phone, Search, Smartphone, Monitor, Tablet, PhoneCall, MessageCircle, Signal } from 'lucide-react';
+import { AudioWaveform, MessageCircle as Chat, Factory as History, Settings, LogOut, PhoneCall, MessageCircle } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { initials, formatTime } from '@/utils/format.js';
-import { deviceLabel } from '@/services/socket.js';
 import { cn } from '@/lib/utils';
 import ActiveCall from '@/components/ActiveCall.jsx';
 import CallHistoryDetail from '@/components/CallHistoryDetail.jsx';
+import DmChat from '@/components/DmChat.jsx';
+import MinimizedCall from '@/components/MinimizedCall.jsx';
 import { Button } from '@/components/ui/button.jsx';
 import { Switch } from '@/components/ui/controls.jsx';
 
-const DEVICE_ICONS = { mobile: Smartphone, tablet: Tablet, desktop: Monitor };
-
 const NAV = [
-  { id: 'people', icon: Users, label: 'People' },
+  { id: 'chat', icon: Chat, label: 'Chat' },
   { id: 'history', icon: History, label: 'Calls' },
   { id: 'settings', icon: Settings, label: 'Settings' }
 ];
 
-function DeviceTag({ device }) {
-  const Icon = DEVICE_ICONS[device] || Monitor;
-  return (
-    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-2">
-      <Icon size={12} /> {deviceLabel(device)}
-    </span>
-  );
-}
-
 export default function Calls() {
-  const { name, device, users, status, call, history, remoteAudioRef, logout, startCall, denoise, setDenoise } = useCall();
-  const [section, setSection] = useState('people');
-  const [search, setSearch] = useState('');
+  const { name, users, status, call, history, remoteAudioRef, logout, denoise, setDenoise } = useCall();
+  const [section, setSection] = useState('chat');
+  const [callMinimized, setCallMinimized] = useState(false);
   const [detailCall, setDetailCall] = useState(null);
-  const MyDeviceIcon = DEVICE_ICONS[device] || Monitor;
 
-  const filteredUsers = users.filter((u) => u.name.toLowerCase().includes(search.trim().toLowerCase()));
+  function selectSection(nextSection) {
+    setSection(nextSection);
+    setCallMinimized(nextSection === 'chat' && !!call);
+  }
 
-  const peoplePanel = (
-    <>
-      <div className="flex items-center justify-between px-1">
-        <div>
-          <h2 className="font-display text-[17px] font-bold tracking-tight">People</h2>
-          <p className="mt-0.5 text-xs text-ink-2">Choose someone to call</p>
-        </div>
-        <span className="rounded-full bg-success-dim px-2.5 py-1.5 text-[10.5px] font-bold text-emerald-600 dark:text-emerald-400">{users.length} online</span>
-      </div>
-      <div className="mt-3 flex items-center gap-2 rounded-[var(--radius-xs)] border border-line bg-surface-2/60 px-3 py-2 text-[11.5px] font-semibold text-ink-1 xl:hidden">
-        <Signal size={13} /> {status}
-      </div>
-      <div className="relative mt-3">
-        <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-3" />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search people…"
-          className="h-10 w-full rounded-[var(--radius-xs)] border border-line bg-surface-2/60 pl-10 pr-3 text-[13px] text-ink-0 placeholder:text-ink-3 outline-none transition-colors focus:border-accent-500/70"
-        />
-      </div>
-      <div className="mt-3 flex flex-col gap-1">
-        {users.length === 0 && (
-          <div className="px-3 py-10 text-center">
-            <PhoneCall size={20} className="mx-auto text-ink-3 opacity-70" />
-            <p className="mt-3 text-[13px] font-semibold text-ink-1">No one else is online yet.</p>
-            <span className="mt-1 block text-[11.5px] leading-relaxed text-ink-3">Invite a friend to join wave, and they will show up here.</span>
-          </div>
-        )}
-        {filteredUsers.map((user) => (
-          <div key={user.name} className="flex items-center gap-3 rounded-[var(--radius-sm)] px-2.5 py-2.5 transition-colors hover:bg-surface-2">
-            <span className="relative shrink-0">
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-gradient-to-br from-accent-400 to-sky-accent text-[13px] font-bold text-white">{initials(user.name)}</span>
-              <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-surface-0 bg-success" />
-            </span>
-            <div className="min-w-0 flex-1 leading-tight">
-              <strong className="block truncate text-[13.5px] font-semibold">{user.name}</strong>
-              <span className="mt-1 flex items-center gap-1.5">
-                <DeviceTag device={user.device} />
-                <span className="text-[11px] text-ink-3">· Active now</span>
-              </span>
-            </div>
-            <Button
-              variant="secondary"
-              size="icon"
-              title={`Call ${user.name}`}
-              onClick={() => startCall(user.name)}
-              disabled={!!call}
-              className="text-accent-600 hover:bg-accent-500/10 hover:text-accent-600 dark:text-accent-300 dark:hover:text-accent-300"
-            >
-              <Phone size={16} />
-            </Button>
-          </div>
-        ))}
-      </div>
-    </>
-  );
+  const chatPanel = <DmChat />;
 
   const historyPanel = (
     <>
@@ -148,7 +84,7 @@ export default function Calls() {
     </>
   );
 
-  const panels = { people: peoplePanel, history: historyPanel, settings: settingsPanel };
+  const panels = { chat: chatPanel, history: historyPanel, settings: settingsPanel };
 
   return (
     <main className="flex h-dvh overflow-hidden">
@@ -160,7 +96,7 @@ export default function Calls() {
         {NAV.map(({ id, icon: Icon, label }) => (
           <button
             key={id}
-            onClick={() => setSection(id)}
+            onClick={() => selectSection(id)}
             className={cn(
               'flex w-[52px] flex-col items-center gap-1 rounded-[var(--radius-sm)] py-2.5 text-[9.5px] font-semibold transition-colors',
               section === id ? 'bg-accent-500/10 text-accent-600 dark:text-accent-300' : 'text-ink-2 hover:bg-surface-2 hover:text-ink-0'
@@ -182,16 +118,26 @@ export default function Calls() {
         className={cn(
           'flex-col overflow-y-auto border-r border-line bg-surface-1 px-4 pb-6 pt-[calc(20px+env(safe-area-inset-top,0px))] xl:static xl:z-auto xl:w-[320px] xl:shrink-0 xl:py-5',
           'fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] top-0 z-30 bg-surface-0',
-          call ? 'hidden xl:flex' : 'flex'
+          call ? 'hidden xl:flex' : section === 'chat' ? 'hidden' : 'flex'
         )}
       >
         {panels[section]}
       </div>
 
       {/* Stage */}
-      <section className={cn('relative min-w-0 flex-1 flex-col items-center justify-center overflow-y-auto', call ? 'flex p-0 lg:p-8' : 'hidden p-5 xl:flex lg:p-8')}>
-        {call ? (
+      <section className={cn(
+        'relative min-w-0 flex-1 flex-col overflow-hidden',
+        call ? 'flex p-0 lg:p-8' : section === 'chat' ? 'flex pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0' : 'hidden items-center justify-center overflow-y-auto p-5 xl:flex lg:p-8'
+      )}>
+        {call && callMinimized && section === 'chat' ? (
+          <>
+            <DmChat />
+            <MinimizedCall onExpand={() => setCallMinimized(false)} />
+          </>
+        ) : call ? (
           <ActiveCall users={users} />
+        ) : section === 'chat' ? (
+          <DmChat />
         ) : (
           <div className="max-w-[440px] animate-[fade-up_0.4s_var(--ease-out-soft)] text-center">
             <div className="mx-auto mb-6 grid h-24 w-24 place-items-center rounded-[28px] bg-accent-600 shadow-[0_16px_40px_rgba(13,148,136,0.3)]">
@@ -221,7 +167,7 @@ export default function Calls() {
 
       {/* Mobile bottom nav */}
       <nav
-        className={cn('fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface-1/95 backdrop-blur-xl xl:hidden', call && 'hidden')}
+        className={cn('fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface-1/95 backdrop-blur-xl xl:hidden', call && section !== 'chat' && 'hidden')}
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         {NAV.map(({ id, icon: Icon, label }) => (
@@ -231,7 +177,7 @@ export default function Calls() {
               'flex flex-1 flex-col items-center justify-center gap-1 py-3 text-[10px] font-semibold transition-colors active:scale-95',
               section === id ? 'text-accent-600 dark:text-accent-300' : 'text-ink-3'
             )}
-            onClick={() => setSection(id)}
+            onClick={() => selectSection(id)}
           >
             <Icon size={20} strokeWidth={1.5} /> {label}
           </button>

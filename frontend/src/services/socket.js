@@ -18,6 +18,18 @@ export async function fetchCallChat(callId) {
   return res.json();
 }
 
+export async function fetchDmConversations() {
+  const res = await fetch(`${SERVER_URL}/api/dm/conversations`, { credentials: 'include' });
+  if (!res.ok) throw new Error('Could not load conversations');
+  return res.json();
+}
+
+export async function fetchDmThread(username) {
+  const res = await fetch(`${SERVER_URL}/api/dm/thread/${encodeURIComponent(username)}`, { credentials: 'include' });
+  if (!res.ok) throw new Error('Could not load messages');
+  return res.json();
+}
+
 export function detectDevice() {
   const ua = navigator.userAgent;
   const touch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;

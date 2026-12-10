@@ -1,11 +1,30 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { connectSocket, fetchCallHistory, SERVER_URL, detectDevice } from '../services/socket.js';
+import { connectSocket, fetchCallHistory, fetchDmThread, SERVER_URL, detectDevice } from '../services/socket.js';
 import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
 import { createVoiceStream, voiceRatio, createVolumeBoost, createVolumeDetector } from '../services/audioProcessor.js';
 import { incomingRingtone, requestNotificationPermission, showIncomingNotification } from '../services/ringtone.js';
 import { useAuth } from './AuthContext.jsx';
 
 const CallContext = createContext(null);
+
+// Remembers the live call so a page reload can rejoin instead of hanging up.
+const RELOAD_KEY = 'wave-active-call';
+
+function saveReloadState(state) {
+  try {
+    if (state) sessionStorage.setItem(RELOAD_KEY, JSON.stringify(state));
+    else sessionStorage.removeItem(RELOAD_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+function readReloadState() {
+  try {
+    const raw = sessionStorage.getItem(RELOAD_KEY);
+    if (!raw) return null;
+    const state = JSON.parse(raw);
+    return state && state.callId ? state : null;
+  } catch { return null; }
+}
 
 function newPeerState() {
   return { pc: null, candidates: [], stream: null, remoteVideoKind: 'none' };
@@ -34,6 +53,7 @@ export function CallProvider({ children }) {
   const [screenStream, setScreenStream] = useState(null);
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [dmMessages, setDmMessages] = useState([]);
 
   const socketRef = useRef(null);
   const peersRef = useRef(new Map()); // username -> peer state
@@ -56,8 +76,13 @@ export function CallProvider({ children }) {
   const remoteMediaStreamsRef = useRef(new Map());
   const remoteScreenStreamsRef = useRef(new Map());
   const speakerAnalyzersRef = useRef(new Map());
+  const dmPeerRef = useRef(null);
 
   useEffect(() => { callRef.current = call; }, [call]);
+  useEffect(() => {
+    if (!call || call.phase === 'incoming') { saveReloadState(null); return; }
+    saveReloadState({ callId: call.callId, inviter: call.inviter || null });
+  }, [call]);
   useEffect(() => {
     voiceSelRef.current = voice;
     if (voiceFxRef.current) voiceFxRef.current.setRatio(voiceRatio(voice));
@@ -202,6 +227,18 @@ export function CallProvider({ children }) {
     const onEnded = () => finishCall(false, 'Call ended');
     const onUnavailable = ({ reason }) => { setStatus(reason); setCall(null); };
     const onReplaced = () => { cleanupMedia(); setJoined(false); setStatus('You are calling from another device.'); };
+    const onPeerRejoined = ({ callId, participant, participants }) => {
+      const current = callRef.current;
+      if (!current || current.callId !== callId) return;
+      setCall(c => c ? { ...c, participants } : c);
+      setStatus(`${participant} reconnected`);
+    };
+    const onDmMessage = (message) => {
+      const peer = dmPeerRef.current;
+      if (!peer) return;
+      if (message.from !== peer && message.to !== peer) return;
+      setDmMessages((prev) => [...prev, message]);
+    };
     const onChatMessage = (message) => {
       setMessages(prev => [...prev, message]);
       if (message?.sender && message.sender !== name) {
@@ -239,6 +276,8 @@ export function CallProvider({ children }) {
     socket.on('call:ended', onEnded);
     socket.on('call:unavailable', onUnavailable);
     socket.on('session:replaced', onReplaced);
+    socket.on('call:peer-rejoined', onPeerRejoined);
+    socket.on('dm:message', onDmMessage);
     socket.on('chat:message', onChatMessage);
     socket.on('chat:typing', onTyping);
     return () => {
@@ -250,6 +289,8 @@ export function CallProvider({ children }) {
       socket.off('call:invite-declined', onInviteDeclined);
       socket.off('call:cancelled', onCancelled); socket.off('call:ended', onEnded);
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
+      socket.off('call:peer-rejoined', onPeerRejoined);
+      socket.off('dm:message', onDmMessage);
       socket.off('chat:message', onChatMessage);
       socket.off('chat:typing', onTyping);
     };
@@ -451,6 +492,7 @@ export function CallProvider({ children }) {
     }
     incomingRingtone.stop();
     cleanupMedia();
+    saveReloadState(null);
     setCall(null); setStatus(message);
   }
 
@@ -480,6 +522,14 @@ export function CallProvider({ children }) {
     socket.on('connect', () => {
       socket.emit('user:join', { name: clean, device });
       setJoined(true); setStatus('You are online');
+      // Reload recovery: rejoin a call that was live before the refresh. The
+      // server keeps the seat open for a grace window; the other side answers
+      // our fresh WebRTC offer, so audio resumes without a hang-up.
+      const saved = readReloadState();
+      if (saved) {
+        socket.emit('call:rejoin', { callId: saved.callId });
+        setStatus('Restoring your call…');
+      }
     });
     socket.on('connect_error', () => setStatus('Cannot connect to server. Start the backend first.'));
     socket.on('disconnect', () => setStatus('Reconnecting…'));
@@ -519,6 +569,21 @@ export function CallProvider({ children }) {
     if (!current || !to || current.participants.includes(to)) return;
     socketRef.current?.emit('call:invite', { callId: current.callId, to });
     setStatus(`Inviting ${to}…`);
+  }
+
+  function openDmChat(peer) {
+    dmPeerRef.current = peer || null;
+    setDmMessages([]);
+    if (!peer) return;
+    fetchDmThread(peer).then(setDmMessages).catch(() => setDmMessages([]));
+  }
+
+  function sendDm(text) {
+    const peer = dmPeerRef.current;
+    const clean = String(text || '').trim();
+    if (!peer || !clean) return;
+    socketRef.current?.emit('dm:send', { to: peer, text: clean });
+    setDmMessages((prev) => [...prev, { from: name, to: peer, text: clean, createdAt: new Date().toISOString() }]);
   }
 
   function toggleMute() {
@@ -677,9 +742,10 @@ export function CallProvider({ children }) {
   const value = {
     name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
     denoise, typingUsers, activeSpeakers, remoteStreams, remoteScreenStreams, remoteAudioRef, SERVER_URL,
-    cameraStream, screenStream, recording, recordingSeconds,
+    cameraStream, screenStream, recording, recordingSeconds, dmMessages,
     logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, setDenoise,
-    sendChat, sendTyping, inviteToCall, toggleCamera, toggleScreenShare, toggleRecording
+    sendChat, sendTyping, inviteToCall, toggleCamera, toggleScreenShare, toggleRecording,
+    openDmChat, sendDm
   };
 
   return <CallContext.Provider value={value}>{children}</CallContext.Provider>;
