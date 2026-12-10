@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Mic, MicOff, PhoneOff, MessageSquare, UserPlus, Volume2, AudioWaveform,
+  Mic, MicOff, Phone, PhoneOff, MessageSquare, UserPlus, Volume2, AudioWaveform,
   AudioLines, Signal, Video, MonitorUp, Maximize2, Minimize2, X, Disc, Square
 } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { VOICES } from '@/services/audioProcessor.js';
-import { formatTime } from '@/utils/format.js';
+import { formatTime, initials } from '@/utils/format.js';
 import { cn } from '@/lib/utils';
 import IncomingCall from './IncomingCall.jsx';
 import ParticipantTile from './ParticipantTile.jsx';
@@ -139,8 +139,9 @@ export default function ActiveCall({ users, onMinimize }) {
   if (!call) return null;
 
   const isGroup = call.participants.length > 2;
+  const caller = call.inviter || call.participants[1];
   const phaseLabel = call.phase === 'incoming'
-    ? 'Incoming voice call'
+    ? `${caller} is calling`
     : isGroup ? `Group call · ${call.participants.length} people` : 'Voice call';
   const statusLabel = call.phase === 'incoming'
     ? 'Incoming call…'
@@ -170,7 +171,21 @@ export default function ActiveCall({ users, onMinimize }) {
       {/* Stage */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-4 overflow-x-hidden overflow-y-auto px-4 py-5 text-center sm:gap-5 sm:px-5 sm:py-6">
         {call.phase === 'incoming' ? (
-          <ParticipantTile peer={call.inviter || call.participants[1]} stream={null} giant />
+          <div className="flex flex-col items-center gap-4 animate-[fade-up_0.4s_var(--ease-out-soft)]">
+            <div className="relative grid place-items-center">
+              <span className="absolute h-32 w-32 rounded-full bg-accent-500/25 animate-[accept-pulse_1.5s_ease-in-out_infinite] sm:h-40 sm:w-40" />
+              <span className="absolute h-32 w-32 rounded-full bg-accent-500/15 animate-[accept-pulse_1.5s_ease-in-out_0.4s_infinite] sm:h-40 sm:w-40" />
+              <span className="grid h-28 w-28 place-items-center rounded-full bg-gradient-to-br from-accent-400 to-sky-accent text-4xl font-bold text-white shadow-[0_16px_40px_rgba(13,148,136,0.35)] sm:h-36 sm:w-36">
+                {initials(caller)}
+              </span>
+            </div>
+            <div className="flex flex-col items-center gap-1.5">
+              <p className="font-display text-[26px] font-extrabold tracking-tight text-white sm:text-3xl">{caller}</p>
+              <p className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-3.5 py-1.5 text-[12px] font-semibold text-zinc-300">
+                <Phone size={13} className="text-accent-300" /> wants to talk to you
+              </p>
+            </div>
+          </div>
         ) : (
           <div className={cn('mx-auto grid w-full max-w-[600px] gap-2.5 sm:gap-3', isGroup ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2')}>
             {call.participants.map((p) => (

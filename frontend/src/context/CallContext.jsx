@@ -3,6 +3,7 @@ import { connectSocket, fetchCallHistory, fetchDmThread, SERVER_URL, detectDevic
 import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
 import { createVoiceStream, voiceRatio, createVolumeBoost, createVolumeDetector } from '../services/audioProcessor.js';
 import { incomingRingtone, requestNotificationPermission, showIncomingNotification } from '../services/ringtone.js';
+import { getCallEvents, mergeConversationItems, saveCallEvent } from '../services/callEvents.js';
 import { useAuth } from './AuthContext.jsx';
 
 const CallContext = createContext(null);
@@ -82,7 +83,7 @@ export function CallProvider({ children }) {
   useEffect(() => {
     if (!call) return;
     if (call.phase === 'incoming') { saveReloadState(null); return; }
-    saveReloadState({ callId: call.callId, inviter: call.inviter || null });
+    saveReloadState({ callId: call.callId, inviter: call.inviter || null, mediaType: call.mediaType || 'audio' });
   }, [call]);
   useEffect(() => {
     voiceSelRef.current = voice;
@@ -124,14 +125,14 @@ export function CallProvider({ children }) {
 
     const onUsers = list => setUsers(list.filter(u => u.name !== name));
 
-    const onIncoming = ({ callId, from }) => {
+    const onIncoming = ({ callId, from, callType }) => {
       if (callRef.current) {
         socket.emit('call:reject', { callId });
         return;
       }
       setSeconds(0);
       setMessages([]);
-      setCall({ callId, phase: 'incoming', participants: [name, from], inviter: from });
+      setCall({ callId, phase: 'incoming', participants: [name, from], inviter: from, mediaType: callType || 'audio' });
       setStatus(`${from} is calling you`);
       incomingRingtone.start();
       showIncomingNotification(from);
@@ -249,6 +250,13 @@ export function CallProvider({ children }) {
       if (message.from !== peer && message.to !== peer) return;
       setDmMessages((prev) => [...prev, message]);
     };
+    const onCallSummary = (summary) => {
+      const event = { ...summary, type: 'call-event' };
+      saveCallEvent(event);
+      const peer = dmPeerRef.current;
+      if (!peer || !event.participants?.includes(name) || !event.participants.includes(peer)) return;
+      setDmMessages((prev) => mergeConversationItems(prev, getCallEvents(), name, peer));
+    };
     const onChatMessage = (message) => {
       setMessages(prev => [...prev, message]);
       if (message?.sender && message.sender !== name) {
@@ -288,6 +296,7 @@ export function CallProvider({ children }) {
     socket.on('session:replaced', onReplaced);
     socket.on('call:peer-rejoined', onPeerRejoined);
     socket.on('dm:message', onDmMessage);
+    socket.on('call:summary', onCallSummary);
     socket.on('chat:message', onChatMessage);
     socket.on('chat:typing', onTyping);
     return () => {
@@ -301,6 +310,7 @@ export function CallProvider({ children }) {
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
       socket.off('call:peer-rejoined', onPeerRejoined);
       socket.off('dm:message', onDmMessage);
+      socket.off('call:summary', onCallSummary);
       socket.off('chat:message', onChatMessage);
       socket.off('chat:typing', onTyping);
     };
@@ -542,7 +552,8 @@ export function CallProvider({ children }) {
           callId: saved.callId,
           phase: 'connecting',
           participants: [clean, saved.inviter].filter(Boolean),
-          inviter: saved.inviter || null
+          inviter: saved.inviter || null,
+          mediaType: saved.mediaType || 'audio'
         });
         socket.emit('call:rejoin', { callId: saved.callId });
         setStatus('Restoring your call…');
@@ -559,14 +570,14 @@ export function CallProvider({ children }) {
     await authLogout();
   }
 
-  function startCall(to) {
+  function startCall(to, mediaType = 'audio') {
     if (call) return;
     const callId = crypto.randomUUID();
     setSeconds(0);
     setMessages([]);
-    setCall({ callId, phase: 'calling', participants: [name, to] });
+    setCall({ callId, phase: 'calling', participants: [name, to], mediaType });
     setStatus(`Calling ${to}…`);
-    socketRef.current.emit('call:request', { to, callId });
+    socketRef.current.emit('call:request', { to, callId, callType: mediaType });
   }
 
   async function acceptCall() {
@@ -592,7 +603,9 @@ export function CallProvider({ children }) {
     dmPeerRef.current = peer || null;
     setDmMessages([]);
     if (!peer) return;
-    fetchDmThread(peer).then(setDmMessages).catch(() => setDmMessages([]));
+    fetchDmThread(peer)
+      .then((messages) => setDmMessages(mergeConversationItems(messages, getCallEvents(), name, peer)))
+      .catch(() => setDmMessages(mergeConversationItems([], getCallEvents(), name, peer)));
   }
 
   function sendDm(text) {

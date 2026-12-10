@@ -106,9 +106,11 @@ class CallRoom {
   #ringTimer = null;
   #graceTimers = new Map();  // username -> pending leave timer
 
-  constructor(callId, host) {
+  constructor(callId, host, callType = 'audio') {
     this.callId = callId;
     this.host = host;
+    this.callType = callType === 'video' ? 'video' : 'audio';
+    this.createdAt = Date.now();
     this.invitees = new Set();
     this.startedAt = null;
     this.#participants.add(host);
@@ -123,6 +125,7 @@ class CallRoom {
   addParticipant(name) { this.#participants.add(name); }
   removeParticipant(name) { this.#participants.delete(name); }
   markStarted() { if (!this.startedAt) this.startedAt = Date.now(); }
+  markVideo() { this.callType = 'video'; }
 
   armRingTimer(onExpire) {
     this.clearRingTimer();
@@ -282,7 +285,7 @@ class CallController {
 
   /* ----- call lifecycle ----- */
 
-  onCallRequest({ to, callId } = {}) {
+  onCallRequest({ to, callId, callType } = {}) {
     const caller = this.user;
     if (!caller || !callId || !to || to === caller) {
       this.unavailable('User is offline or unavailable.');
@@ -293,12 +296,30 @@ class CallController {
       this.unavailable('User is offline or busy.');
       return;
     }
-    const room = new CallRoom(callId, caller);
+    const room = new CallRoom(callId, caller, callType);
     room.invitees.add(to);
     this.registry.add(room);
     room.armRingTimer(() => this.onRingTimeout(room));
-    this.emitToUser(to, 'call:incoming', { callId, from: caller });
+    this.emitToUser(to, 'call:incoming', { callId, from: caller, callType: room.callType });
     this.socket.emit('call:ringing', { callId, to });
+  }
+
+  emitCallSummary(room, status, targets, participants = targets) {
+    const endedAt = Date.now();
+    const startedAt = room.startedAt || room.createdAt;
+    const payload = {
+      type: 'call-event',
+      callId: room.callId,
+      caller: room.host,
+      participants: [...new Set(participants)],
+      callType: room.callType,
+      status,
+      startedAt: new Date(startedAt).toISOString(),
+      endedAt: new Date(endedAt).toISOString(),
+      durationSeconds: room.startedAt ? Math.max(0, Math.floor((endedAt - room.startedAt) / 1000)) : 0,
+      createdAt: new Date(endedAt).toISOString()
+    };
+    for (const target of new Set(targets)) this.emitToUser(target, 'call:summary', payload);
   }
 
   onRingTimeout(room) {
@@ -339,19 +360,20 @@ class CallController {
       return;
     }
     room.invitees.add(to);
-    this.emitToUser(to, 'call:incoming', { callId, from: user, group: true });
+    this.emitToUser(to, 'call:incoming', { callId, from: user, group: true, callType: room.callType });
   }
 
   onCallReject({ callId } = {}) {
     const room = this.registry.get(callId);
     const user = this.user;
     if (!room || !user || room.hasParticipant(user)) return;
+    const targets = new Set([...room.participants, ...room.invitees, user]);
     room.invitees.delete(user);
     if (!room.wasStarted) {
       // Nobody has joined yet: the invite was declined, so end the ringing call.
-      const targets = new Set([...room.participants, ...room.invitees]);
       this.registry.delete(callId);
       for (const t of targets) this.emitToUser(t, 'call:rejected', { callId });
+      this.emitCallSummary(room, 'rejected', targets, targets);
       saveCallRecord(room, 'rejected');
     } else {
       this.emitToRoom(room, 'call:invite-declined', { callId, from: user });
@@ -367,6 +389,10 @@ class CallController {
   // A participant leaves (or disconnects). Ends the room when fewer than 2 remain.
   leaveRoom(room, username) {
     const wasStarted = room.wasStarted;
+    const beforeParticipants = room.participants;
+    const beforeInvitees = [...room.invitees];
+    const targets = new Set([...beforeParticipants, ...beforeInvitees, username]);
+    const summaryParticipants = [...targets];
     room.clearLeaveGrace(username);
     room.removeParticipant(username);
     room.invitees.delete(username);
@@ -375,12 +401,13 @@ class CallController {
     if (room.participantCount === 0) {
       for (const invitee of room.invitees) this.emitToUser(invitee, 'call:cancelled', { callId: room.callId });
       this.registry.delete(room.callId);
+      this.emitCallSummary(room, wasStarted ? 'completed' : 'missed', targets, summaryParticipants);
       saveCallRecord(room, wasStarted ? 'completed' : 'missed');
       return;
     }
 
     if (!wasStarted) {
-      this.endRoom(room, 'missed');
+      this.endRoom(room, 'missed', targets, summaryParticipants);
       return;
     }
 
@@ -389,15 +416,18 @@ class CallController {
       const [last] = room.participants;
       this.registry.delete(room.callId);
       this.emitToUser(last, 'call:ended', { callId: room.callId });
+      this.emitCallSummary(room, 'completed', targets, summaryParticipants);
       saveCallRecord(room, 'completed');
     }
   }
 
   // Destroys a room and notifies everyone tied to it.
-  endRoom(room, status) {
-    const targets = new Set([...room.participants, ...room.invitees]);
+  endRoom(room, status, targetNames, participantNames) {
+    const targets = targetNames || new Set([...room.participants, ...room.invitees]);
+    const participants = participantNames || [...targets];
     this.registry.delete(room.callId);
     for (const t of targets) this.emitToUser(t, 'call:cancelled', { callId: room.callId });
+    this.emitCallSummary(room, status, targets, participants);
     saveCallRecord(room, status);
   }
 
@@ -431,6 +461,7 @@ class CallController {
     if (!user || !to) return;
     const room = this.registry.get(callId);
     if (!room || !room.hasParticipant(user) || !room.hasParticipant(to)) return;
+    if (videoKind === 'camera' || videoKind === 'screen') room.markVideo();
     const body = event === 'webrtc:offer' ? offer : event === 'webrtc:answer' ? answer : candidate;
     if (body === undefined || body === null) return;
     const key = event === 'webrtc:offer' ? 'offer' : event === 'webrtc:answer' ? 'answer' : 'candidate';
@@ -444,6 +475,7 @@ class CallController {
     if (!user || !to || !['none', 'camera', 'screen'].includes(videoKind)) return;
     const room = this.registry.get(callId);
     if (!room || !room.hasParticipant(user) || !room.hasParticipant(to)) return;
+    if (videoKind === 'camera' || videoKind === 'screen') room.markVideo();
     this.emitToUser(to, 'webrtc:video-kind', { from: user, callId, videoKind });
   }
 

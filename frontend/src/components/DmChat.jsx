@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, Phone, Video, ArrowLeft, Send, MessageSquare, Paperclip } from 'lucide-react';
+import { Search, Phone, Video, ArrowLeft, Send, MessageSquare, Paperclip, X } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { initials, formatDateTime } from '@/utils/format.js';
 import { deviceLabel } from '@/services/socket.js';
 import { isReelLink, toEmbedUrl } from '@/services/reels.js';
 import ReelCard from '@/components/ReelCard.jsx';
+import CallEventBubble from '@/components/CallEventBubble.jsx';
 import { cn } from '@/lib/utils';
 
 // Instagram DM-style chat: user list on the left, conversation on the right,
@@ -14,7 +15,9 @@ export default function DmChat({ sidebarOnly = false }) {
   const [activePeer, setActivePeer] = useState(null);
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
+  const [attachment, setAttachment] = useState(null);
   const listRef = useRef(null);
+  const attachmentRef = useRef(null);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -31,6 +34,13 @@ export default function DmChat({ sidebarOnly = false }) {
     if (!clean || !activePeer) return;
     sendDm(clean);
     setDraft('');
+  }
+
+  function chooseAttachment(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setAttachment({ name: file.name, size: file.size });
+    event.target.value = '';
   }
 
   const filtered = users.filter((u) => u.name.toLowerCase().includes(search.trim().toLowerCase()));
@@ -127,31 +137,71 @@ export default function DmChat({ sidebarOnly = false }) {
               </div>
             )}
             {dmMessages.map((m, i) => {
+              const isCallEvent = m.type === 'call-event';
               const mine = m.from === name;
               const showTime = i === 0 || (m.createdAt && dmMessages[i - 1]?.createdAt && new Date(m.createdAt) - new Date(dmMessages[i - 1].createdAt) > 5 * 60 * 1000);
               return (
-                <div key={i} className="flex flex-col">
-                  {showTime && m.createdAt && <span className="my-2 text-center text-[10.5px] font-medium text-ink-3">{formatDateTime(m.createdAt)}</span>}
-                  <div className={cn('flex w-full items-end gap-2', mine ? 'justify-end' : 'justify-start')}>
-                    {!mine && <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent-500/20 text-[9px] font-bold text-accent-600 dark:text-accent-300">{initials(m.from)}</span>}
-                    {isReelLink(m.text) ? (
-                      <ReelCard url={m.text} mine={mine} sender={m.from} />
-                    ) : (
-                      <p className={cn('max-w-[78%] rounded-[22px] px-3.5 py-2 text-[13.5px] leading-relaxed break-words', mine ? 'bg-accent-600 text-white' : 'bg-surface-2 text-ink-0')}>{m.text}</p>
-                    )}
-                  </div>
+                <div key={m.callId || `${m.createdAt}-${i}`} className="flex flex-col">
+                  {showTime && m.createdAt && !isCallEvent && <span className="my-2 text-center text-[10.5px] font-medium text-ink-3">{formatDateTime(m.createdAt)}</span>}
+                  {isCallEvent ? (
+                    <CallEventBubble
+                      event={m}
+                      disabled={!!call}
+                      onCallAgain={() => startCall(activePeer, m.callType || 'audio')}
+                    />
+                  ) : (
+                    <div className={cn('flex w-full items-end gap-2', mine ? 'justify-end' : 'justify-start')}>
+                      {!mine && <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent-500/20 text-[9px] font-bold text-accent-600 dark:text-accent-300">{initials(m.from)}</span>}
+                      {isReelLink(m.text) ? (
+                        <ReelCard url={m.text} mine={mine} sender={m.from} />
+                      ) : (
+                        <p className={cn('max-w-[78%] rounded-[22px] px-3.5 py-2 text-[13.5px] leading-relaxed break-words', mine ? 'bg-accent-600 text-white' : 'bg-surface-2 text-ink-0')}>{m.text}</p>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
 
+          {attachment && (
+            <div className="mx-3 flex items-center gap-2 rounded-[var(--radius-xs)] border border-accent-500/25 bg-accent-500/10 px-3 py-2 text-[11.5px] text-ink-1 sm:mx-4" aria-live="polite">
+              <Paperclip size={14} className="shrink-0 text-accent-500" />
+              <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+              <button
+                type="button"
+                onClick={() => setAttachment(null)}
+                aria-label="Remove selected attachment"
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-0"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
           <form
             onSubmit={submit}
             className="flex items-center gap-2 px-3 pb-[calc(12px+env(safe-area-inset-bottom,0px))] pt-2 sm:px-4 sm:pb-3"
           >
-            <button type="button" aria-label="Add attachment" className="grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-0">
+            <button
+              type="button"
+              aria-label="Add attachment"
+              title="Choose an attachment"
+              onClick={() => attachmentRef.current?.click()}
+              className={cn(
+                'grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-0',
+                attachment && 'bg-accent-500/15 text-accent-500'
+              )}
+            >
               <Paperclip size={18} />
             </button>
+            <input
+              ref={attachmentRef}
+              type="file"
+              accept="image/*,video/*,audio/*,.pdf"
+              onChange={chooseAttachment}
+              className="hidden"
+              tabIndex={-1}
+            />
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
