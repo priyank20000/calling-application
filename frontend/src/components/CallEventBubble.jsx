@@ -13,7 +13,7 @@ function durationLabel(seconds) {
   return minutes ? `${minutes}m ${total % 60}s` : `${total}s`;
 }
 
-export default function CallEventBubble({ event, onCallAgain, disabled }) {
+export default function CallEventBubble({ event, onCallAgain, disabled, isOutgoing }) {
   const missed = event.status === 'missed';
   const declined = event.status === 'rejected';
   const isVideo = event.callType === 'video';
@@ -23,7 +23,7 @@ export default function CallEventBubble({ event, onCallAgain, disabled }) {
   const end = event.endedAt || event.createdAt || event.startedAt;
 
   return (
-    <div className="flex justify-center py-2">
+    <div className={cn('flex py-2', isOutgoing ? 'justify-end' : 'justify-start')}>
       <div className="w-[min(320px,92%)] overflow-hidden rounded-[18px] border border-line bg-surface-1 shadow-[var(--shadow-card)]">
         <div className="flex items-center gap-3 px-4 py-3.5">
           <span className={cn(

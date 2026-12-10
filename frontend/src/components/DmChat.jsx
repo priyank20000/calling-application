@@ -147,6 +147,7 @@ export default function DmChat({ sidebarOnly = false }) {
                     <CallEventBubble
                       event={m}
                       disabled={!!call}
+                      isOutgoing={m.caller === name}
                       onCallAgain={() => startCall(activePeer, m.callType || 'audio')}
                     />
                   ) : (
