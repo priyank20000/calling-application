@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Call from '../models/Call.js';
 import ChatMessage from '../models/ChatMessage.js';
 import DirectMessage from '../models/DirectMessage.js';
@@ -12,6 +13,22 @@ const DM_MAX = 500;
 // this long to rejoin before the room is torn down.
 const DISCONNECT_GRACE_MS = 60_000;
 const DM_FLUSH_MS = 2_000;
+// Snapchat-style self-destruct: nothing written here lives past 24 hours.
+const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
+const REPLY_TEXT_MAX = 200;
+const REACTION_ALLOWED = new Set(['heart']);
+
+function expiryDate() { return new Date(Date.now() + MESSAGE_TTL_MS); }
+
+// Sanitizes an optional quote-reply attachment from the client.
+function sanitizeReplyTo(replyTo) {
+  if (!replyTo || typeof replyTo !== 'object') return undefined;
+  const id = String(replyTo.id ?? '').slice(0, 80);
+  const senderName = String(replyTo.senderName ?? '').trim().slice(0, NAME_MAX);
+  const text = String(replyTo.text ?? '').trim().slice(0, REPLY_TEXT_MAX);
+  if (!id || !senderName) return undefined;
+  return { id, senderName, text };
+}
 
 // Socket identity comes from the client's `user:join` event because the
 // frontend does not perform a Socket.IO auth handshake; it is sanitized here.
@@ -28,7 +45,8 @@ async function saveCallRecord(room, status) {
       status,
       startedAt: room.startedAt ? new Date(room.startedAt) : undefined,
       endedAt: new Date(),
-      durationSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() - room.startedAt) / 1000)) : 0
+      durationSeconds: room.startedAt ? Math.max(0, Math.floor((Date.now() - room.startedAt) / 1000)) : 0,
+      expiresAt: expiryDate()
     });
   } catch (err) {
     console.error('Call history save failed:', err.message);
@@ -36,7 +54,8 @@ async function saveCallRecord(room, status) {
 }
 
 function saveChatMessage(message) {
-  ChatMessage.create(message).catch((err) => console.error('Chat save failed:', err.message));
+  ChatMessage.create({ ...message, expiresAt: expiryDate() })
+    .catch((err) => console.error('Chat save failed:', err.message));
 }
 
 const dmWrites = new Map(); // "from|to" -> { text, timer }
@@ -52,8 +71,13 @@ function saveDirectMessage(message) {
   const entry = { text: message.text, timer: null };
   entry.timer = setTimeout(() => {
     dmWrites.delete(key);
-    DirectMessage.create({ from: message.from, to: message.to, text: entry.text })
-      .catch((err) => console.error('DM save failed:', err.message));
+    DirectMessage.create({
+      from: message.from,
+      to: message.to,
+      text: entry.text,
+      replyTo: message.replyTo || undefined,
+      expiresAt: expiryDate()
+    }).catch((err) => console.error('DM save failed:', err.message));
   }, DM_FLUSH_MS);
   dmWrites.set(key, entry);
 }
@@ -214,6 +238,8 @@ class CallController {
       'call:end': (p) => this.onCallEnd(p),
       'chat:message': (p) => this.onChatMessage(p),
       'chat:typing': (p) => this.onChatTyping(p),
+      'dm:read': (p) => this.onDmRead(p),
+      'dm:reaction': (p) => this.onDmReaction(p),
       'webrtc:offer': (p) => this.onWebRtcRelay(p, 'webrtc:offer'),
       'webrtc:answer': (p) => this.onWebRtcRelay(p, 'webrtc:answer'),
       'webrtc:ice': (p) => this.onWebRtcRelay(p, 'webrtc:ice'),
@@ -259,14 +285,48 @@ class CallController {
     this.io.emit('users:update', this.presence.list);
   }
 
-  onDmSend({ to, text } = {}) {
+  onDmSend({ to, text, replyTo } = {}) {
     const user = this.user;
     const clean = String(text ?? '').trim().slice(0, DM_MAX);
     if (!user || !to || to === user || !clean || !this.presence.isOnline(to)) return;
-    const message = { from: user, to, text: clean, createdAt: new Date().toISOString() };
+    const message = {
+      from: user,
+      to,
+      text: clean,
+      replyTo: sanitizeReplyTo(replyTo),
+      createdAt: new Date().toISOString()
+    };
+    if (!message.replyTo) delete message.replyTo;
     this.emitToUser(to, 'dm:message', message);
     this.socket.emit('dm:sent', message);
     saveDirectMessage(message);
+  }
+
+  // Read receipts: the reader announces they opened a chat; the other side
+  // flips "Delivered" to "Opened/Seen". Also stamps readAt on the stored
+  // messages so the status survives a reload.
+  onDmRead({ from } = {}) {
+    const reader = this.user;
+    if (!reader || !from || from === reader) return;
+    const readAt = new Date().toISOString();
+    this.emitToUser(from, 'dm:read', { by: reader, readAt });
+    if (mongoose.connection.readyState === 1) {
+      DirectMessage.updateMany(
+        { from, to: reader, readAt: { $exists: false } },
+        { $set: { readAt: new Date() } }
+      ).catch((err) => console.error('Read receipt save failed:', err.message));
+    }
+  }
+
+  // Heart reactions: relay the toggle to the other participant so both sides
+  // animate; each client keeps its own copy in localStorage.
+  onDmReaction({ to, messageId, reaction } = {}) {
+    const user = this.user;
+    const id = String(messageId ?? '').slice(0, 80);
+    if (!user || !to || to === user || !id) return;
+    const kind = reaction === null ? null : String(reaction ?? '');
+    if (!REACTION_ALLOWED.has(kind) && kind !== null) return;
+    this.emitToUser(to, 'dm:reaction', { from: user, messageId: id, reaction: kind, reactedAt: new Date().toISOString() });
   }
 
   // Sent right after user:join when the reload happened mid-call. Re-admits
@@ -433,12 +493,19 @@ class CallController {
 
   /* ----- chat ----- */
 
-  onChatMessage({ callId, text } = {}) {
+  onChatMessage({ callId, text, replyTo } = {}) {
     const room = this.registry.get(callId);
     const user = this.user;
     const clean = String(text ?? '').trim().slice(0, CHAT_MAX);
     if (!room || !user || !clean || !room.hasParticipant(user)) return;
-    const message = { callId, sender: user, text: clean, createdAt: new Date().toISOString() };
+    const message = {
+      callId,
+      sender: user,
+      text: clean,
+      replyTo: sanitizeReplyTo(replyTo),
+      createdAt: new Date().toISOString()
+    };
+    if (!message.replyTo) delete message.replyTo;
     this.emitToRoom(room, 'chat:message', message);
     saveChatMessage(message);
   }
@@ -498,6 +565,26 @@ class CallController {
     }
     this.io.emit('users:update', this.presence.list);
   }
+}
+
+// Safety net alongside the MongoDB TTL indexes: the TTL sweeper only runs
+// about once a minute, so an explicit pass removes expired rows right away.
+export function startExpiryCleanup() {
+  const sweep = async () => {
+    if (mongoose.connection.readyState !== 1) return;
+    const cutoff = new Date();
+    try {
+      await Promise.all([
+        Call.deleteMany({ expiresAt: { $lte: cutoff } }),
+        ChatMessage.deleteMany({ expiresAt: { $lte: cutoff } }),
+        DirectMessage.deleteMany({ expiresAt: { $lte: cutoff } })
+      ]);
+    } catch (err) {
+      console.warn('Expiry cleanup failed:', err.message);
+    }
+  };
+  sweep();
+  setInterval(sweep, 60_000);
 }
 
 export function registerSocketHandlers(io) {

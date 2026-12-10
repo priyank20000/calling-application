@@ -7,8 +7,7 @@ import { Server } from 'socket.io';
 import { connectDatabase } from './config/db.js';
 import apiRoutes from './routes/apiRoutes.js';
 import authRoutes, { requireAuth } from './routes/authRoutes.js';
-import { registerSocketHandlers } from './sockets/callSockets.js';
-
+import { registerSocketHandlers, startExpiryCleanup } from './sockets/callSockets.js';
 const app = express();
 const server = http.createServer(app);
 const allowedOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
@@ -23,6 +22,7 @@ const io = new Server(server, { cors: { origin: allowedOrigin, methods: ['GET', 
 registerSocketHandlers(io);
 
 connectDatabase(process.env.MONGODB_URI);
+startExpiryCleanup();
 
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () => console.log(`Audio calling server running at http://localhost:${PORT}`));

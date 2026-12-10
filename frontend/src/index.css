@@ -117,3 +117,11 @@ h1, h2, h3, h4, p { margin: 0; }
   border: 1px solid color-mix(in srgb, var(--color-line) 80%, transparent);
   box-shadow: var(--shadow-pop);
 }
+
+@keyframes heart-pop {
+  0% { opacity: 0; transform: scale(0.3); }
+  35% { opacity: 1; transform: scale(1.25); }
+  55% { transform: scale(1); }
+  80% { opacity: 1; transform: scale(1.05) translateY(-6px); }
+  100% { opacity: 0; transform: scale(0.9) translateY(-22px); }
+}

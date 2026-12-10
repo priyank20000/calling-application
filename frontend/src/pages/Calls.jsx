@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 import ActiveCall from '@/components/ActiveCall.jsx';
 import CallHistoryDetail from '@/components/CallHistoryDetail.jsx';
 import DmChat from '@/components/DmChat.jsx';
+import InstallPrompt from '@/components/InstallPrompt.jsx';
 import MinimizedCall from '@/components/MinimizedCall.jsx';
 import Reels from '@/pages/Reels.jsx';
 import { Button } from '@/components/ui/button.jsx';
@@ -198,6 +199,8 @@ export default function Calls() {
           </button>
         ))}
       </nav>
+
+      <InstallPrompt />
     </main>
   );
 }

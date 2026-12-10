@@ -4,6 +4,10 @@ import { getMicrophone, createPeerConnection } from '../services/webrtc.js';
 import { createVoiceStream, voiceRatio, createVolumeBoost, createVolumeDetector } from '../services/audioProcessor.js';
 import { incomingRingtone, requestNotificationPermission, showIncomingNotification } from '../services/ringtone.js';
 import { getCallEvents, mergeConversationItems, saveCallEvent } from '../services/callEvents.js';
+import {
+  applyReaction, loadReactions, loadThreads, markThreadRead, pruneExpired,
+  saveReaction, saveThread, withMessageId
+} from '../services/messages.js';
 import { useAuth } from './AuthContext.jsx';
 
 const CallContext = createContext(null);
@@ -55,6 +59,10 @@ export function CallProvider({ children }) {
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [dmMessages, setDmMessages] = useState([]);
+  const [dmReplyTo, setDmReplyTo] = useState(null);
+  const [dmReactions, setDmReactions] = useState({});
+  const [heartBurst, setHeartBurst] = useState(null); // { messageId, at }
+  const [usersReadAt, setUsersReadAt] = useState({}); // peer -> when they last opened our chat
 
   const socketRef = useRef(null);
   const peersRef = useRef(new Map()); // username -> peer state
@@ -78,8 +86,32 @@ export function CallProvider({ children }) {
   const remoteScreenStreamsRef = useRef(new Map());
   const speakerAnalyzersRef = useRef(new Map());
   const dmPeerRef = useRef(null);
+  const dmMessagesRef = useRef([]);
+  const dmReadAtRef = useRef({}); // peer -> timestamp we last announced "opened"
 
   useEffect(() => { callRef.current = call; }, [call]);
+  useEffect(() => { dmMessagesRef.current = dmMessages; }, [dmMessages]);
+
+  // A message counts as "seen" once the reader has it on screen with the chat
+  // open; anything delivered but never opened stays "Delivered".
+  function messageStatus(message, peerReadAt) {
+    if (message.from !== name) return null;
+    if (message.readAt) return { label: 'Seen', at: message.readAt };
+    if (peerReadAt) return { label: 'Opened', at: peerReadAt };
+    return { label: 'Delivered', at: message.createdAt };
+  }
+
+  function persistDm(peer, updater) {
+    setDmMessages((prev) => {
+      const next = updater(prev);
+      saveThread(peer, next.filter((m) => !m.type));
+      return next;
+    });
+  }
+
+  function setPeerReadAt(peer, readAt) {
+    setUsersReadAt((prev) => ({ ...prev, [peer]: readAt }));
+  }
   useEffect(() => {
     if (!call) return;
     if (call.phase === 'incoming') { saveReloadState(null); return; }
@@ -244,11 +276,43 @@ export function CallProvider({ children }) {
         }
       }
     };
-    const onDmMessage = (message) => {
-      const peer = dmPeerRef.current;
-      if (!peer) return;
+    const onDmMessage = (rawMessage) => {
+      const message = withMessageId(rawMessage);
+      const peer = message.from === name ? message.to : message.from;
+      const active = dmPeerRef.current;
       if (message.from !== peer && message.to !== peer) return;
-      setDmMessages((prev) => [...prev, message]);
+      if (!active || active !== peer) {
+        // Message for a conversation that is not open: keep it in localStorage
+        // so it appears when that chat is opened.
+        const stored = loadThreads()[peer] || [];
+        saveThread(peer, pruneExpired([...stored, message]));
+        return;
+      }
+      setDmMessages((prev) => {
+        const next = pruneExpired([...prev, message]);
+        saveThread(peer, next.filter((m) => !m.type));
+        return next;
+      });
+    };
+
+    // The peer opened our chat: everything we sent flips to "Opened/Seen".
+    const onDmRead = ({ by, readAt }) => {
+      if (!by) return;
+      setUsersReadAt((prev) => ({ ...prev, [by]: readAt }));
+      setDmMessages((prev) => {
+        const next = markThreadRead(by, prev, readAt);
+        return next;
+      });
+    };
+
+    const onDmReaction = ({ messageId, reaction, reactedAt }) => {
+      if (!messageId) return;
+      const peer = dmPeerRef.current;
+      const nextMessages = applyReaction(dmMessagesRef.current, messageId, reaction ? reactedAt : null);
+      if (peer) saveThread(peer, nextMessages.filter((m) => !m.type));
+      setDmMessages(nextMessages);
+      if (reaction && reactedAt) setHeartBurst({ messageId, at: reactedAt });
+      setDmReactions(loadReactions());
     };
     const onCallSummary = (summary) => {
       const event = { ...summary, type: 'call-event' };
@@ -296,6 +360,8 @@ export function CallProvider({ children }) {
     socket.on('session:replaced', onReplaced);
     socket.on('call:peer-rejoined', onPeerRejoined);
     socket.on('dm:message', onDmMessage);
+    socket.on('dm:read', onDmRead);
+    socket.on('dm:reaction', onDmReaction);
     socket.on('call:summary', onCallSummary);
     socket.on('chat:message', onChatMessage);
     socket.on('chat:typing', onTyping);
@@ -310,6 +376,8 @@ export function CallProvider({ children }) {
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
       socket.off('call:peer-rejoined', onPeerRejoined);
       socket.off('dm:message', onDmMessage);
+      socket.off('dm:read', onDmRead);
+      socket.off('dm:reaction', onDmReaction);
       socket.off('call:summary', onCallSummary);
       socket.off('chat:message', onChatMessage);
       socket.off('chat:typing', onTyping);
@@ -601,19 +669,59 @@ export function CallProvider({ children }) {
 
   function openDmChat(peer) {
     dmPeerRef.current = peer || null;
-    setDmMessages([]);
+    setDmReplyTo(null);
     if (!peer) return;
+    setDmReactions(loadReactions());
+    const local = pruneExpired(loadThreads()[peer] || []);
+    setDmMessages(mergeConversationItems(local, getCallEvents(), name, peer));
+    // Announce "opened" so the sender's messages flip to Seen right away.
+    const readAt = new Date().toISOString();
+    socketRef.current?.emit('dm:read', { from: peer });
+    dmReadAtRef.current[peer] = readAt;
     fetchDmThread(peer)
-      .then((messages) => setDmMessages(mergeConversationItems(messages, getCallEvents(), name, peer)))
-      .catch(() => setDmMessages(mergeConversationItems([], getCallEvents(), name, peer)));
+      .then((messages) => {
+        const stored = loadThreads()[peer] || [];
+        // Merge server history with anything sent/received while offline.
+        const seen = new Set(messages.map((m) => `${m.from}|${m.text}|${m.createdAt}`));
+        const missing = stored.filter((m) => !seen.has(`${m.from}|${m.text}|${m.createdAt}`));
+        const merged = pruneExpired([...messages, ...missing]);
+        saveThread(peer, merged);
+        setDmMessages(mergeConversationItems(merged, getCallEvents(), name, peer));
+      })
+      .catch(() => {});
   }
 
-  function sendDm(text) {
+  function sendDm(text, replyTo) {
     const peer = dmPeerRef.current;
     const clean = String(text || '').trim();
     if (!peer || !clean) return;
-    socketRef.current?.emit('dm:send', { to: peer, text: clean });
-    setDmMessages((prev) => [...prev, { from: name, to: peer, text: clean, createdAt: new Date().toISOString() }]);
+    const message = withMessageId({ from: name, to: peer, text: clean, createdAt: new Date().toISOString() });
+    if (replyTo?.id) message.replyTo = { id: replyTo.id, senderName: replyTo.senderName, text: replyTo.text };
+    socketRef.current?.emit('dm:send', { to: peer, text: clean, replyTo: message.replyTo });
+    persistDm(peer, (prev) => pruneExpired([...prev, message]));
+    setDmReplyTo(null);
+  }
+
+  function toggleHeart(message) {
+    const peer = dmPeerRef.current;
+    if (!peer || !message?.id) return;
+    const isMine = message.from === name;
+    if (message.reaction && !isMine) return; // only the sender can un-heart their own message
+    const nextAt = message.reaction ? null : new Date().toISOString();
+    saveReaction(peer, message.id, nextAt);
+    persistDm(peer, (prev) => applyReaction(prev, message.id, nextAt));
+    setDmReactions(loadReactions());
+    if (nextAt) setHeartBurst({ messageId: message.id, at: nextAt });
+    socketRef.current?.emit('dm:reaction', { to: peer, messageId: message.id, reaction: nextAt ? 'heart' : null });
+  }
+
+  function startReply(message) {
+    if (!message || message.type === 'call-event') return;
+    setDmReplyTo({ id: message.id, senderName: message.from === name ? 'You' : message.from, text: message.text });
+  }
+
+  function cancelReply() {
+    setDmReplyTo(null);
   }
 
   function toggleMute() {
@@ -773,6 +881,8 @@ export function CallProvider({ children }) {
     name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
     denoise, typingUsers, activeSpeakers, remoteStreams, remoteScreenStreams, remoteAudioRef, SERVER_URL,
     cameraStream, screenStream, recording, recordingSeconds, dmMessages,
+    dmReplyTo, dmReactions, heartBurst, usersReadAt,
+    messageStatus, startReply, cancelReply, toggleHeart,
     logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, setDenoise,
     sendChat, sendTyping, inviteToCall, toggleCamera, toggleScreenShare, toggleRecording,
     openDmChat, sendDm

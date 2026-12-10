@@ -2,11 +2,18 @@ import mongoose from 'mongoose';
 import Call from '../models/Call.js';
 import ChatMessage from '../models/ChatMessage.js';
 
+// Snapchat-style expiry: nothing older than 24 hours is ever returned.
+const EXPIRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const notExpired = () => ({ $gt: new Date(Date.now() - EXPIRY_WINDOW_MS) });
+
 export async function getCallHistory(req, res) {
   try {
     if (mongoose.connection.readyState !== 1) return res.json([]);
     const username = req.params.username;
-    const calls = await Call.find({ $or: [{ caller: username }, { receiver: username }, { participants: username }] })
+    const calls = await Call.find({
+      $or: [{ caller: username }, { receiver: username }, { participants: username }],
+      createdAt: notExpired()
+    })
       .sort({ createdAt: -1 })
       .limit(50)
       .lean();
@@ -19,7 +26,10 @@ export async function getCallHistory(req, res) {
 export async function getCallChat(req, res) {
   try {
     if (mongoose.connection.readyState !== 1) return res.json([]);
-    const messages = await ChatMessage.find({ callId: req.params.callId })
+    const messages = await ChatMessage.find({
+      callId: req.params.callId,
+      createdAt: notExpired()
+    })
       .sort({ createdAt: 1 })
       .limit(200)
       .lean();
