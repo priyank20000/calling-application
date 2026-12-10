@@ -8,7 +8,6 @@ import { VOICES } from '@/services/audioProcessor.js';
 import { formatTime } from '@/utils/format.js';
 import { cn } from '@/lib/utils';
 import IncomingCall from './IncomingCall.jsx';
-import ChatPanel from './ChatPanel.jsx';
 import ParticipantTile from './ParticipantTile.jsx';
 
 function QualityIndicator({ seconds }) {
@@ -107,14 +106,13 @@ function VoicePicker() {
   );
 }
 
-export default function ActiveCall({ users }) {
+export default function ActiveCall({ users, onMinimize }) {
   const {
     call, seconds, denoise, setDenoise, muted, toggleMute, finishCall,
-    remoteStreams, remoteScreenStreams, activeSpeakers, inviteToCall, typingUsers,
+    remoteStreams, remoteScreenStreams, activeSpeakers, inviteToCall,
     cameraStream, screenStream, recording, recordingSeconds,
     toggleCamera, toggleScreenShare, toggleRecording
   } = useCall();
-  const [chatOpen, setChatOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [screenFullscreen, setScreenFullscreen] = useState(false);
   const screenShareRef = useRef(null);
@@ -152,7 +150,14 @@ export default function ActiveCall({ users }) {
   const canInvite = call.phase !== 'incoming' && call.participants.length < 5;
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-none bg-[#0a0a0c] sm:rounded-[var(--radius-lg)]">
+    <div
+      className={cn(
+        'flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-x-hidden overflow-y-hidden bg-[#0a0a0c]',
+        call.phase === 'incoming'
+          ? 'fixed inset-0 z-50 min-h-dvh rounded-none'
+          : 'relative rounded-none sm:rounded-[var(--radius-lg)]'
+      )}
+    >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-[max(16px,env(safe-area-inset-top,0px))] sm:px-5 sm:pt-4">
         <div className="flex items-center gap-2.5 text-[11px] font-bold uppercase tracking-[0.16em] text-accent-300">
@@ -163,7 +168,7 @@ export default function ActiveCall({ users }) {
       </div>
 
       {/* Stage */}
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-4 py-5 text-center sm:gap-5 sm:px-5 sm:py-6">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-4 overflow-x-hidden overflow-y-auto px-4 py-5 text-center sm:gap-5 sm:px-5 sm:py-6">
         {call.phase === 'incoming' ? (
           <ParticipantTile peer={call.inviter || call.participants[1]} stream={null} giant />
         ) : (
@@ -193,21 +198,25 @@ export default function ActiveCall({ users }) {
           />
         )}
         {statusLabel && <p className="text-sm text-zinc-400">{statusLabel}</p>}
-        {chatOpen && typingUsers.length > 0 && (
-          <p className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/[0.06] px-3.5 py-1.5 text-xs font-semibold text-zinc-300">
-            <span className="flex items-center gap-0.5">
-              <i className="h-1 w-1 animate-[typing-bounce_1.1s_infinite_ease-in-out] rounded-full bg-accent-300" />
-              <i className="h-1 w-1 animate-[typing-bounce_1.1s_infinite_ease-in-out_0.18s] rounded-full bg-accent-300" />
-              <i className="h-1 w-1 animate-[typing-bounce_1.1s_infinite_ease-in-out_0.36s] rounded-full bg-accent-300" />
-            </span>
-            {typingUsers.length === 1 ? `${typingUsers[0]} is typing…` : `${typingUsers.join(', ')} are typing…`}
-          </p>
-        )}
       </div>
 
       {/* Glass dock */}
-      <div className="shrink-0 px-3 pb-[max(12px,env(safe-area-inset-bottom,0px))] pt-2 sm:px-4 sm:pb-4">
-        <div className="glass-dock mx-auto grid w-full max-w-[560px] grid-cols-4 items-center justify-items-center gap-2 rounded-[24px] px-3 py-3 sm:flex sm:w-fit sm:max-w-full sm:gap-2.5 sm:rounded-full sm:px-4 sm:py-2">
+      <div
+        className={cn(
+          'shrink-0 px-3 pt-2 sm:px-4',
+          call.phase === 'incoming'
+            ? 'pb-[calc(2.5rem+env(safe-area-inset-bottom,0px))]'
+            : 'pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] xl:pb-4'
+        )}
+      >
+        <div
+          className={cn(
+            'glass-dock mx-auto w-full items-center justify-center',
+            call.phase === 'incoming'
+              ? 'flex max-w-[320px] gap-6 rounded-[24px] px-5 py-4'
+              : 'grid max-w-[920px] grid-cols-4 justify-items-center gap-2 rounded-[24px] px-3 py-3 sm:flex sm:max-w-full sm:flex-wrap sm:gap-2.5 sm:rounded-full sm:px-4 sm:py-2'
+          )}
+        >
           {call.phase === 'incoming' ? (
             <IncomingCall />
           ) : call.phase === 'active' ? (
@@ -217,7 +226,7 @@ export default function ActiveCall({ users }) {
               <DockButton icon={MonitorUp} label="Share" active={!!screenStream} onClick={toggleScreenShare} title="Share your screen with everyone on the call" />
               <DockButton icon={AudioLines} label={denoise ? 'Noise on' : 'Noise off'} active={denoise} onClick={() => setDenoise((d) => !d)} />
               <DockButton icon={recording ? Square : Disc} label={recording ? `Stop ${formatTime(recordingSeconds)}` : 'Record'} active={recording} onClick={toggleRecording} title={recording ? 'Stop and save the recording' : 'Record the call audio (and screen if shared)'} />
-              <DockButton icon={MessageSquare} label="Chat" active={chatOpen} onClick={() => setChatOpen((o) => !o)} />
+              <DockButton icon={MessageSquare} label="Chat" onClick={onMinimize} />
               <DockButton icon={UserPlus} label="Invite" active={inviteOpen} onClick={() => setInviteOpen((o) => !o)} disabled={!canInvite} />
               <div className="hidden sm:flex sm:items-center sm:gap-2.5">
                 <VoicePicker />
@@ -234,7 +243,6 @@ export default function ActiveCall({ users }) {
       {inviteOpen && canInvite && (
         <InviteList users={users} participants={call.participants} onInvite={inviteToCall} onDone={() => setInviteOpen(false)} />
       )}
-      {chatOpen && <ChatPanel onClose={() => setChatOpen(false)} />}
     </div>
   );
 }

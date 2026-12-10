@@ -80,7 +80,8 @@ export function CallProvider({ children }) {
 
   useEffect(() => { callRef.current = call; }, [call]);
   useEffect(() => {
-    if (!call || call.phase === 'incoming') { saveReloadState(null); return; }
+    if (!call) return;
+    if (call.phase === 'incoming') { saveReloadState(null); return; }
     saveReloadState({ callId: call.callId, inviter: call.inviter || null });
   }, [call]);
   useEffect(() => {
@@ -225,13 +226,22 @@ export function CallProvider({ children }) {
     const onInviteDeclined = ({ from }) => setStatus(`${from} declined the invite`);
     const onCancelled = () => finishCall(false, 'Call cancelled');
     const onEnded = () => finishCall(false, 'Call ended');
-    const onUnavailable = ({ reason }) => { setStatus(reason); setCall(null); };
+    const onUnavailable = ({ reason }) => { saveReloadState(null); setStatus(reason); setCall(null); };
     const onReplaced = () => { cleanupMedia(); setJoined(false); setStatus('You are calling from another device.'); };
     const onPeerRejoined = ({ callId, participant, participants }) => {
       const current = callRef.current;
       if (!current || current.callId !== callId) return;
-      setCall(c => c ? { ...c, participants } : c);
-      setStatus(`${participant} reconnected`);
+      setCall(c => c ? { ...c, participants, phase: 'active' } : c);
+      if (participant !== name) {
+        setStatus(`${participant} reconnected`);
+        return;
+      }
+      setStatus('Call restored');
+      for (const peerName of participants) {
+        if (peerName !== name && !peersRef.current.has(peerName)) {
+          connectToPeer(socket, peerName, callId, true).catch(e => handleMediaError(e));
+        }
+      }
     };
     const onDmMessage = (message) => {
       const peer = dmPeerRef.current;
@@ -527,6 +537,13 @@ export function CallProvider({ children }) {
       // our fresh WebRTC offer, so audio resumes without a hang-up.
       const saved = readReloadState();
       if (saved) {
+        // Recreate the local call view right away; the server kept our seat.
+        setCall({
+          callId: saved.callId,
+          phase: 'connecting',
+          participants: [clean, saved.inviter].filter(Boolean),
+          inviter: saved.inviter || null
+        });
         socket.emit('call:rejoin', { callId: saved.callId });
         setStatus('Restoring your call…');
       }
@@ -724,7 +741,7 @@ export function CallProvider({ children }) {
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
         setStatus('Recording saved to your downloads.');
-        recordCtxRef.current?.close().catch(() => {});
+        recordCtxRef.current?.close().catch(() => { });
         recordCtxRef.current = null;
       };
       recorder.start(1000);
@@ -733,7 +750,7 @@ export function CallProvider({ children }) {
       setRecording(true);
       setStatus('Recording started');
     } catch (e) {
-      recordCtxRef.current?.close().catch(() => {});
+      recordCtxRef.current?.close().catch(() => { });
       recordCtxRef.current = null;
       setStatus(`Recording is not available: ${e.message}`);
     }

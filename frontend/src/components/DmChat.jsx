@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils';
 
 // Instagram DM-style chat: user list on the left, conversation on the right,
 // rounded bubbles, active status, and audio/video call buttons in the header.
-export default function DmChat() {
+export default function DmChat({ sidebarOnly = false }) {
   const { name, users, dmMessages, openDmChat, sendDm, startCall, call } = useCall();
   const [activePeer, setActivePeer] = useState(null);
   const [draft, setDraft] = useState('');
@@ -36,7 +36,11 @@ export default function DmChat() {
   return (
     <div className="flex h-full w-full overflow-hidden">
       {/* User list */}
-      <div className={cn('flex w-full flex-col overflow-y-auto px-4 pb-6 pt-[calc(20px+env(safe-area-inset-top,0px))] sm:pt-5 xl:w-[280px] xl:shrink-0 xl:border-r xl:border-line', activePeer && 'hidden xl:flex')}>
+      <div className={cn(
+        'flex w-full flex-col overflow-y-auto px-4 pb-6 pt-[calc(20px+env(safe-area-inset-top,0px))] sm:pt-5',
+        sidebarOnly ? 'xl:w-full xl:border-r-0' : 'xl:w-[280px] xl:shrink-0 xl:border-r xl:border-line',
+        activePeer && 'hidden xl:flex'
+      )}>
         <h2 className="px-1 font-display text-[17px] font-bold tracking-tight">Chat</h2>
         <p className="mt-0.5 px-1 text-xs text-ink-2">Your direct messages</p>
         <div className="relative mt-3">
@@ -75,7 +79,7 @@ export default function DmChat() {
       </div>
 
       {/* Conversation */}
-      {activePeer ? (
+      {!sidebarOnly && activePeer ? (
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b border-line px-3 py-2.5 pt-[calc(12px+env(safe-area-inset-top,0px))] sm:px-4 sm:pt-2.5">
             <button
@@ -159,7 +163,7 @@ export default function DmChat() {
             </button>
           </form>
         </div>
-      ) : (
+      ) : !sidebarOnly ? (
         <div className="hidden min-w-0 flex-1 flex-col items-center justify-center gap-3 p-8 text-center xl:flex">
           <div className="grid h-20 w-20 place-items-center rounded-full border-2 border-ink-0">
             <MessageSquare size={30} className="text-ink-1" />
@@ -175,7 +179,7 @@ export default function DmChat() {
             </button>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

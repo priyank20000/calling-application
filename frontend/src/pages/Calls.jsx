@@ -27,7 +27,12 @@ export default function Calls() {
     setCallMinimized(nextSection === 'chat' && !!call);
   }
 
-  const chatPanel = <DmChat />;
+  function minimizeCall() {
+    setSection('chat');
+    setCallMinimized(true);
+  }
+
+  const chatPanel = <DmChat sidebarOnly={!!call && !callMinimized} />;
 
   const historyPanel = (
     <>
@@ -118,7 +123,7 @@ export default function Calls() {
         className={cn(
           'flex-col overflow-y-auto border-r border-line bg-surface-1 px-4 pb-6 pt-[calc(20px+env(safe-area-inset-top,0px))] xl:static xl:z-auto xl:w-[320px] xl:shrink-0 xl:py-5',
           'fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] top-0 z-30 bg-surface-0',
-          call ? 'hidden xl:flex' : section === 'chat' ? 'hidden' : 'flex'
+          call && !callMinimized ? 'hidden xl:flex' : section === 'chat' ? 'hidden' : 'flex'
         )}
       >
         {panels[section]}
@@ -127,7 +132,9 @@ export default function Calls() {
       {/* Stage */}
       <section className={cn(
         'relative min-w-0 flex-1 flex-col overflow-hidden',
-        call ? 'flex p-0 lg:p-8' : section === 'chat' ? 'flex pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0' : 'hidden items-center justify-center overflow-y-auto p-5 xl:flex lg:p-8'
+        call
+          ? cn('flex p-0 lg:p-8', callMinimized && section === 'chat' && 'pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0')
+          : section === 'chat' ? 'flex pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0' : 'hidden items-center justify-center overflow-y-auto p-5 xl:flex lg:p-8'
       )}>
         {call && callMinimized && section === 'chat' ? (
           <>
@@ -135,7 +142,7 @@ export default function Calls() {
             <MinimizedCall onExpand={() => setCallMinimized(false)} />
           </>
         ) : call ? (
-          <ActiveCall users={users} />
+          <ActiveCall users={users} onMinimize={minimizeCall} />
         ) : section === 'chat' ? (
           <DmChat />
         ) : (
@@ -167,7 +174,7 @@ export default function Calls() {
 
       {/* Mobile bottom nav */}
       <nav
-        className={cn('fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface-1/95 backdrop-blur-xl xl:hidden', call && section !== 'chat' && 'hidden')}
+        className={cn('fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface-1/95 backdrop-blur-xl xl:hidden', call && (!callMinimized || section !== 'chat') && 'hidden')}
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         {NAV.map(({ id, icon: Icon, label }) => (
