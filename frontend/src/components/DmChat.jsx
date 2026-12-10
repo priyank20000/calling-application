@@ -3,6 +3,8 @@ import { Search, Phone, Video, ArrowLeft, Send, MessageSquare, Paperclip } from 
 import { useCall } from '@/context/CallContext.jsx';
 import { initials, formatDateTime } from '@/utils/format.js';
 import { deviceLabel } from '@/services/socket.js';
+import { isReelLink, toEmbedUrl } from '@/services/reels.js';
+import ReelCard from '@/components/ReelCard.jsx';
 import { cn } from '@/lib/utils';
 
 // Instagram DM-style chat: user list on the left, conversation on the right,
@@ -132,7 +134,11 @@ export default function DmChat({ sidebarOnly = false }) {
                   {showTime && m.createdAt && <span className="my-2 text-center text-[10.5px] font-medium text-ink-3">{formatDateTime(m.createdAt)}</span>}
                   <div className={cn('flex w-full items-end gap-2', mine ? 'justify-end' : 'justify-start')}>
                     {!mine && <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent-500/20 text-[9px] font-bold text-accent-600 dark:text-accent-300">{initials(m.from)}</span>}
-                    <p className={cn('max-w-[78%] rounded-[22px] px-3.5 py-2 text-[13.5px] leading-relaxed break-words', mine ? 'bg-accent-600 text-white' : 'bg-surface-2 text-ink-0')}>{m.text}</p>
+                    {isReelLink(m.text) ? (
+                      <ReelCard url={m.text} mine={mine} sender={m.from} />
+                    ) : (
+                      <p className={cn('max-w-[78%] rounded-[22px] px-3.5 py-2 text-[13.5px] leading-relaxed break-words', mine ? 'bg-accent-600 text-white' : 'bg-surface-2 text-ink-0')}>{m.text}</p>
+                    )}
                   </div>
                 </div>
               );

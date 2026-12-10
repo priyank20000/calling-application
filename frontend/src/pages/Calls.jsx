@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AudioWaveform, MessageCircle as Chat, Factory as History, Settings, LogOut, PhoneCall, MessageCircle } from 'lucide-react';
+import { AudioWaveform, MessageCircle as Chat, Factory as History, Settings, LogOut, PhoneCall, MessageCircle, Film as ReelsIcon } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { initials, formatTime } from '@/utils/format.js';
 import { cn } from '@/lib/utils';
@@ -7,11 +7,13 @@ import ActiveCall from '@/components/ActiveCall.jsx';
 import CallHistoryDetail from '@/components/CallHistoryDetail.jsx';
 import DmChat from '@/components/DmChat.jsx';
 import MinimizedCall from '@/components/MinimizedCall.jsx';
+import Reels from '@/pages/Reels.jsx';
 import { Button } from '@/components/ui/button.jsx';
 import { Switch } from '@/components/ui/controls.jsx';
 
 const NAV = [
   { id: 'chat', icon: Chat, label: 'Chat' },
+  { id: 'reels', icon: ReelsIcon, label: 'Reels' },
   { id: 'history', icon: History, label: 'Calls' },
   { id: 'settings', icon: Settings, label: 'Settings' }
 ];
@@ -33,6 +35,8 @@ export default function Calls() {
   }
 
   const chatPanel = <DmChat sidebarOnly={!!call && !callMinimized} />;
+
+  const reelsPanel = <Reels />;
 
   const historyPanel = (
     <>
@@ -89,7 +93,7 @@ export default function Calls() {
     </>
   );
 
-  const panels = { chat: chatPanel, history: historyPanel, settings: settingsPanel };
+  const panels = { chat: chatPanel, reels: reelsPanel, history: historyPanel, settings: settingsPanel };
 
   return (
     <main className="flex h-dvh overflow-hidden">
@@ -123,7 +127,7 @@ export default function Calls() {
         className={cn(
           'flex-col overflow-y-auto border-r border-line bg-surface-1 px-4 pb-6 pt-[calc(20px+env(safe-area-inset-top,0px))] xl:static xl:z-auto xl:w-[320px] xl:shrink-0 xl:py-5',
           'fixed inset-x-0 bottom-[calc(62px+env(safe-area-inset-bottom,0px))] top-0 z-30 bg-surface-0',
-          call && !callMinimized ? 'hidden xl:flex' : section === 'chat' ? 'hidden' : 'flex'
+          call && !callMinimized ? 'hidden xl:flex' : section === 'chat' || section === 'reels' ? 'hidden' : 'flex'
         )}
       >
         {panels[section]}
@@ -134,7 +138,9 @@ export default function Calls() {
         'relative min-w-0 flex-1 flex-col overflow-hidden',
         call
           ? cn('flex p-0 lg:p-8', callMinimized && section === 'chat' && 'pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0')
-          : section === 'chat' ? 'flex pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0' : 'hidden items-center justify-center overflow-y-auto p-5 xl:flex lg:p-8'
+          : section === 'chat' ? 'flex pb-[calc(62px+env(safe-area-inset-bottom,0px))] xl:pb-0'
+          : section === 'reels' ? 'flex'
+          : 'hidden items-center justify-center overflow-y-auto p-5 xl:flex lg:p-8'
       )}>
         {call && callMinimized && section === 'chat' ? (
           <>
@@ -145,6 +151,8 @@ export default function Calls() {
           <ActiveCall users={users} onMinimize={minimizeCall} />
         ) : section === 'chat' ? (
           <DmChat />
+        ) : section === 'reels' ? (
+          <Reels />
         ) : (
           <div className="max-w-[440px] animate-[fade-up_0.4s_var(--ease-out-soft)] text-center">
             <div className="mx-auto mb-6 grid h-24 w-24 place-items-center rounded-[28px] bg-accent-600 shadow-[0_16px_40px_rgba(13,148,136,0.3)]">
