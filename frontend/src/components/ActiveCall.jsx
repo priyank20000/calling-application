@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Mic, MicOff, PhoneOff, MessageSquare, UserPlus, Volume2, AudioWaveform,
-  AudioLines, Signal, Video, MonitorUp, X, Disc, Square
+  AudioLines, Signal, Video, MonitorUp, Maximize2, Minimize2, X, Disc, Square
 } from 'lucide-react';
 import { useCall } from '@/context/CallContext.jsx';
 import { VOICES } from '@/services/audioProcessor.js';
@@ -110,12 +110,33 @@ function VoicePicker() {
 export default function ActiveCall({ users }) {
   const {
     call, seconds, denoise, setDenoise, muted, toggleMute, finishCall,
-    remoteStreams, activeSpeakers, inviteToCall, typingUsers,
+    remoteStreams, remoteScreenStreams, activeSpeakers, inviteToCall, typingUsers,
     cameraStream, screenStream, recording, recordingSeconds,
     toggleCamera, toggleScreenShare, toggleRecording
   } = useCall();
   const [chatOpen, setChatOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [screenFullscreen, setScreenFullscreen] = useState(false);
+  const screenShareRef = useRef(null);
+  const remoteScreenEntries = call ? Object.entries(remoteScreenStreams) : [];
+  const sharedScreen = screenStream || remoteScreenEntries[0]?.[1] || null;
+  const sharedScreenOwner = screenStream ? null : remoteScreenEntries[0]?.[0];
+
+  useEffect(() => {
+    const syncFullscreen = () => setScreenFullscreen(document.fullscreenElement === screenShareRef.current);
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  async function toggleScreenFullscreen() {
+    if (!screenShareRef.current) return;
+    try {
+      if (document.fullscreenElement === screenShareRef.current) await document.exitFullscreen();
+      else await screenShareRef.current.requestFullscreen();
+    } catch {
+      setScreenFullscreen(false);
+    }
+  }
 
   if (!call) return null;
 
@@ -159,11 +180,16 @@ export default function ActiveCall({ users }) {
             ref={(el) => { if (el && el.srcObject !== cameraStream) el.srcObject = cameraStream; }}
           />
         )}
-        {screenStream && (
-          <video
-            autoPlay playsInline muted
-            className="mx-auto mt-1 max-h-[26dvh] w-[min(560px,94%)] rounded-[var(--radius-md)] border border-sky-accent/40 bg-black object-contain shadow-[var(--shadow-card)]"
-            ref={(el) => { if (el && el.srcObject !== screenStream) el.srcObject = screenStream; }}
+        {sharedScreen && (
+          <ScreenSharePanel
+            stream={sharedScreen}
+            owner={sharedScreenOwner}
+            participants={call.participants}
+            remoteStreams={remoteStreams}
+            activeSpeakers={activeSpeakers}
+            fullscreen={screenFullscreen}
+            containerRef={screenShareRef}
+            onToggleFullscreen={toggleScreenFullscreen}
           />
         )}
         {statusLabel && <p className="text-sm text-zinc-400">{statusLabel}</p>}
@@ -209,6 +235,53 @@ export default function ActiveCall({ users }) {
         <InviteList users={users} participants={call.participants} onInvite={inviteToCall} onDone={() => setInviteOpen(false)} />
       )}
       {chatOpen && <ChatPanel onClose={() => setChatOpen(false)} />}
+    </div>
+  );
+}
+
+function ScreenSharePanel({ stream, owner, participants, remoteStreams, activeSpeakers, fullscreen, containerRef, onToggleFullscreen }) {
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        'relative mx-auto min-h-[220px] w-full max-w-[760px] overflow-hidden border border-sky-accent/40 bg-black shadow-[var(--shadow-card)]',
+        fullscreen ? 'flex h-full max-w-none flex-1 flex-col rounded-none border-0 p-4' : 'aspect-video rounded-[var(--radius-md)]'
+      )}
+    >
+      <video
+        autoPlay
+        playsInline
+        muted
+        className="absolute inset-0 h-full w-full object-contain"
+        ref={(element) => { if (element && element.srcObject !== stream) element.srcObject = stream; }}
+      />
+      <div className="absolute left-3 top-3 z-10 flex items-center gap-2 rounded-full border border-white/15 bg-black/60 px-3 py-1.5 text-[10px] font-semibold text-white backdrop-blur-md">
+        <MonitorUp size={13} className="text-sky-accent" />
+        {owner ? `${owner} is sharing` : 'You are sharing'}
+      </div>
+      <button
+        type="button"
+        onClick={onToggleFullscreen}
+        aria-label={fullscreen ? 'Exit full screen' : 'View shared screen full screen'}
+        title={fullscreen ? 'Exit full screen' : 'View shared screen full screen'}
+        className="absolute right-3 top-3 z-10 grid h-9 w-9 place-items-center rounded-full border border-white/15 bg-black/60 text-white backdrop-blur-md transition-colors hover:bg-black/80"
+      >
+        {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+      </button>
+      {fullscreen && (
+        <div className="pointer-events-none absolute bottom-4 right-4 z-10 flex max-w-[calc(100%-32px)] flex-wrap justify-end gap-2">
+          {participants.map((participant) => (
+            <div key={participant} className="pointer-events-auto">
+              <ParticipantTile
+                peer={participant}
+                stream={remoteStreams[participant]}
+                compact
+                speaking={activeSpeakers.includes(participant)}
+              />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

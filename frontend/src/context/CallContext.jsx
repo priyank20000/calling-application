@@ -8,7 +8,7 @@ import { useAuth } from './AuthContext.jsx';
 const CallContext = createContext(null);
 
 function newPeerState() {
-  return { pc: null, candidates: [], stream: null };
+  return { pc: null, candidates: [], stream: null, remoteVideoKind: 'none' };
 }
 
 export function CallProvider({ children }) {
@@ -19,7 +19,8 @@ export function CallProvider({ children }) {
   const [users, setUsers] = useState([]);
   const [status, setStatus] = useState('Connect with someone');
   const [call, setCall] = useState(null); // { callId, phase, participants: [me, ...peers] }
-  const [remoteStreams, setRemoteStreams] = useState({}); // username -> MediaStream
+  const [remoteStreams, setRemoteStreams] = useState({}); // username -> audio/camera MediaStream
+  const [remoteScreenStreams, setRemoteScreenStreams] = useState({}); // username -> screen-share MediaStream
   const [muted, setMuted] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [history, setHistory] = useState([]);
@@ -52,6 +53,8 @@ export function CallProvider({ children }) {
   const recordCtxRef = useRef(null);
   const attachedStreamsRef = useRef(new Set());
   const remoteStreamsRef = useRef({});
+  const remoteMediaStreamsRef = useRef(new Map());
+  const remoteScreenStreamsRef = useRef(new Map());
   const speakerAnalyzersRef = useRef(new Map());
 
   useEffect(() => { callRef.current = call; }, [call]);
@@ -131,22 +134,28 @@ export function CallProvider({ children }) {
       setRemoteStreams(prev => {
         const next = { ...prev }; delete next[participant]; return next;
       });
+      setRemoteScreenStreams(prev => {
+        const next = { ...prev }; delete next[participant]; return next;
+      });
+      remoteMediaStreamsRef.current.delete(participant);
+      remoteScreenStreamsRef.current.delete(participant);
       if (participants.length <= 1) return finishCall(false, 'Call ended');
       setCall(c => c ? { ...c, participants } : c);
       setStatus(`Group call · ${participants.length} people`);
     };
 
-    const onOffer = async ({ from, callId, offer }) => {
+    const onOffer = async ({ from, callId, offer, videoKind }) => {
       const current = callRef.current;
       if (!current || current.callId !== callId) return;
       try {
         await ensureStream();
         const peer = peersRef.current.get(from) || newPeerState();
+        peer.remoteVideoKind = videoKind || 'camera';
         let pc = peer.pc;
         if (!pc) {
           pc = createPeerConnection({
             socket, peerName: from, callId,
-            onRemoteStream: s => attachRemoteStream(from, s),
+            onRemoteTrack: event => attachRemoteTrack(from, event, peer.remoteVideoKind),
             onConnected: () => { },
             onInterrupted: () => setStatus(`Connection to ${from} interrupted.`)
           });
@@ -159,15 +168,16 @@ export function CallProvider({ children }) {
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        socket.emit('webrtc:answer', { to: from, callId, answer });
+        socket.emit('webrtc:answer', { to: from, callId, answer, videoKind: currentVideoKind() });
         for (const candidate of peer.candidates) await pc.addIceCandidate(candidate);
         peer.candidates = [];
       } catch (e) { handleMediaError(e); }
     };
 
-    const onAnswer = async ({ from, callId, answer }) => {
+    const onAnswer = async ({ from, callId, answer, videoKind }) => {
       const peer = peersRef.current.get(from);
       if (callRef.current?.callId !== callId || !peer?.pc) return;
+      peer.remoteVideoKind = videoKind || 'camera';
       await peer.pc.setRemoteDescription(new RTCSessionDescription(answer));
       for (const candidate of peer.candidates) await peer.pc.addIceCandidate(candidate);
       peer.candidates = [];
@@ -179,6 +189,11 @@ export function CallProvider({ children }) {
       const peer = peersRef.current.get(from);
       if (peer?.pc?.remoteDescription) await peer.pc.addIceCandidate(ice);
       else if (peer) peer.candidates.push(ice);
+    };
+
+    const onVideoKind = ({ from, callId, videoKind }) => {
+      if (callRef.current?.callId !== callId) return;
+      setRemoteVideoKind(from, videoKind);
     };
 
     const onRejected = () => finishCall(false, 'Call declined');
@@ -217,6 +232,7 @@ export function CallProvider({ children }) {
     socket.on('webrtc:offer', onOffer);
     socket.on('webrtc:answer', onAnswer);
     socket.on('webrtc:ice', onIce);
+    socket.on('webrtc:video-kind', onVideoKind);
     socket.on('call:rejected', onRejected);
     socket.on('call:invite-declined', onInviteDeclined);
     socket.on('call:cancelled', onCancelled);
@@ -230,7 +246,7 @@ export function CallProvider({ children }) {
       socket.off('call:ringing', onRinging); socket.off('call:peer-joined', onPeerJoined);
       socket.off('call:peer-left', onPeerLeft);
       socket.off('webrtc:offer', onOffer); socket.off('webrtc:answer', onAnswer);
-      socket.off('webrtc:ice', onIce); socket.off('call:rejected', onRejected);
+      socket.off('webrtc:ice', onIce); socket.off('webrtc:video-kind', onVideoKind); socket.off('call:rejected', onRejected);
       socket.off('call:invite-declined', onInviteDeclined);
       socket.off('call:cancelled', onCancelled); socket.off('call:ended', onEnded);
       socket.off('call:unavailable', onUnavailable); socket.off('session:replaced', onReplaced);
@@ -286,7 +302,7 @@ export function CallProvider({ children }) {
     const peer = newPeerState();
     peer.pc = createPeerConnection({
       socket, peerName, callId,
-      onRemoteStream: s => attachRemoteStream(peerName, s),
+      onRemoteTrack: event => attachRemoteTrack(peerName, event, peer.remoteVideoKind),
       onConnected: () => { },
       onInterrupted: () => setStatus(`Connection to ${peerName} interrupted.`)
     });
@@ -297,14 +313,74 @@ export function CallProvider({ children }) {
     if (isInitiator) {
       const offer = await peer.pc.createOffer();
       await peer.pc.setLocalDescription(offer);
-      socket.emit('webrtc:offer', { to: peerName, callId, offer });
+      socket.emit('webrtc:offer', { to: peerName, callId, offer, videoKind: currentVideoKind() });
     }
   }
 
-  function attachRemoteStream(peerName, stream) {
+  function setRemoteVideoKind(peerName, videoKind) {
+    const peer = peersRef.current.get(peerName);
+    if (peer) peer.remoteVideoKind = videoKind;
+    const mediaStream = remoteMediaStreamsRef.current.get(peerName);
+    const screenStream = remoteScreenStreamsRef.current.get(peerName);
+    const currentVideoTrack = screenStream?.getVideoTracks()[0] || mediaStream?.getVideoTracks()[0];
+
+    if (videoKind === 'screen') {
+      mediaStream?.getVideoTracks().forEach(track => mediaStream.removeTrack(track));
+      if (currentVideoTrack) {
+        const nextScreenStream = screenStream || new MediaStream();
+        nextScreenStream.getVideoTracks().forEach(track => nextScreenStream.removeTrack(track));
+        nextScreenStream.addTrack(currentVideoTrack);
+        remoteScreenStreamsRef.current.set(peerName, nextScreenStream);
+        setRemoteScreenStreams(prev => ({ ...prev, [peerName]: nextScreenStream }));
+      }
+      if (mediaStream) setRemoteStreams(prev => ({ ...prev, [peerName]: mediaStream }));
+      return;
+    }
+
+    screenStream?.getVideoTracks().forEach(track => screenStream.removeTrack(track));
+    remoteScreenStreamsRef.current.delete(peerName);
+    setRemoteScreenStreams(prev => {
+      const next = { ...prev };
+      delete next[peerName];
+      return next;
+    });
+
+    if (videoKind === 'camera' && currentVideoTrack) {
+      const nextMediaStream = mediaStream || new MediaStream();
+      if (!nextMediaStream.getTracks().some(track => track.id === currentVideoTrack.id)) {
+        nextMediaStream.addTrack(currentVideoTrack);
+      }
+      remoteMediaStreamsRef.current.set(peerName, nextMediaStream);
+      setRemoteStreams(prev => ({ ...prev, [peerName]: nextMediaStream }));
+      return;
+    }
+
+    mediaStream?.getVideoTracks().forEach(track => mediaStream.removeTrack(track));
+    if (mediaStream) setRemoteStreams(prev => ({ ...prev, [peerName]: mediaStream }));
+  }
+
+  function attachRemoteTrack(peerName, event, videoKind) {
+    const track = event.track;
+    if (!track) return;
+    const isScreen = track.kind === 'video' && videoKind === 'screen';
+    const streamsRef = isScreen ? remoteScreenStreamsRef : remoteMediaStreamsRef;
+    let stream = streamsRef.current.get(peerName);
+    if (!stream) {
+      stream = new MediaStream();
+      streamsRef.current.set(peerName, stream);
+    }
+    if (isScreen) stream.getVideoTracks().forEach(existing => stream.removeTrack(existing));
+    if (!stream.getTracks().some(existing => existing.id === track.id)) stream.addTrack(track);
+
+    if (isScreen) {
+      setRemoteScreenStreams(prev => ({ ...prev, [peerName]: stream }));
+      return;
+    }
+
     setRemoteStreams(prev => ({ ...prev, [peerName]: stream }));
+    if (track.kind !== 'audio') return;
     startSpeakerDetection(peerName, stream);
-    if (attachedStreamsRef.current.has(stream.id)) return; // a second track of the same stream re-fires ontrack
+    if (attachedStreamsRef.current.has(stream.id)) return;
     attachedStreamsRef.current.add(stream.id);
     try {
       if (!boostRef.current) boostRef.current = createVolumeBoost(volume);
@@ -336,6 +412,8 @@ export function CallProvider({ children }) {
     if (!peer) return;
     if (peer.pc) { peer.pc.ontrack = null; peer.pc.close(); }
     stopSpeakerDetection(peerName);
+    remoteMediaStreamsRef.current.delete(peerName);
+    remoteScreenStreamsRef.current.delete(peerName);
     peersRef.current.delete(peerName);
   }
 
@@ -358,7 +436,10 @@ export function CallProvider({ children }) {
     setTypingUsers([]);
     if (remoteAudioRef.current) { remoteAudioRef.current.srcObject = null; remoteAudioRef.current.muted = false; }
     if (boostRef.current) { boostRef.current.close(); boostRef.current = null; }
+    remoteMediaStreamsRef.current.clear();
+    remoteScreenStreamsRef.current.clear();
     setRemoteStreams({});
+    setRemoteScreenStreams({});
     setMessages([]);
     setMuted(false); setSeconds(0);
   }
@@ -451,17 +532,32 @@ export function CallProvider({ children }) {
     return screenStreamRef.current?.getVideoTracks()[0] || cameraStreamRef.current?.getVideoTracks()[0] || null;
   }
 
+  function currentVideoKind() {
+    if (screenStreamRef.current) return 'screen';
+    if (cameraStreamRef.current) return 'camera';
+    return 'none';
+  }
+
   // Push a video track into every live peer connection. Reuses an existing
   // video sender (no renegotiation needed); otherwise adds one and re-offers.
   function applyVideoTrackToPeers(track) {
+    const videoKind = currentVideoKind();
     for (const [peerName, peer] of peersRef.current.entries()) {
       const pc = peer.pc;
       if (!pc) continue;
       const senders = pc.getSenders();
       const videoSender = senders.find((s) => s.track?.kind === 'video');
-      if (videoSender) { videoSender.replaceTrack(track); continue; }
+      if (videoSender) {
+        videoSender.replaceTrack(track);
+        socketRef.current?.emit('webrtc:video-kind', { to: peerName, callId: callRef.current?.callId, videoKind });
+        continue;
+      }
       const freeSender = senders.find((s) => !s.track);
-      if (freeSender) { freeSender.replaceTrack(track); continue; }
+      if (freeSender) {
+        freeSender.replaceTrack(track);
+        socketRef.current?.emit('webrtc:video-kind', { to: peerName, callId: callRef.current?.callId, videoKind });
+        continue;
+      }
       if (!track) continue;
       pc.addTrack(track, streamRef.current || new MediaStream([track]));
       renegotiatePeer(peerName, pc);
@@ -472,7 +568,7 @@ export function CallProvider({ children }) {
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      socketRef.current?.emit('webrtc:offer', { to: peerName, callId: callRef.current?.callId, offer: pc.localDescription });
+      socketRef.current?.emit('webrtc:offer', { to: peerName, callId: callRef.current?.callId, offer: pc.localDescription, videoKind: currentVideoKind() });
     } catch (e) {
       console.warn('Video renegotiation failed:', e.message);
     }
@@ -580,7 +676,7 @@ export function CallProvider({ children }) {
 
   const value = {
     name, setName, device, joined, users, status, call, muted, seconds, history, messages, volume, voice,
-    denoise, typingUsers, activeSpeakers, remoteStreams, remoteAudioRef, SERVER_URL,
+    denoise, typingUsers, activeSpeakers, remoteStreams, remoteScreenStreams, remoteAudioRef, SERVER_URL,
     cameraStream, screenStream, recording, recordingSeconds,
     logout, startCall, acceptCall, finishCall, toggleMute, setVolume, setVoice, setDenoise,
     sendChat, sendTyping, inviteToCall, toggleCamera, toggleScreenShare, toggleRecording

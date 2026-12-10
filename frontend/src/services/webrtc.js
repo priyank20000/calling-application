@@ -8,12 +8,15 @@ export async function getMicrophone() {
   });
 }
 
-export function createPeerConnection({ socket, peerName, callId, onRemoteStream, onConnected, onInterrupted }) {
+export function createPeerConnection({ socket, peerName, callId, onRemoteStream, onRemoteTrack, onConnected, onInterrupted }) {
   const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
   pc.onicecandidate = e => {
     if (e.candidate) socket.emit('webrtc:ice', { to: peerName, callId, candidate: e.candidate });
   };
-  pc.ontrack = e => onRemoteStream(e.streams[0]);
+  pc.ontrack = e => {
+    if (onRemoteTrack) onRemoteTrack(e);
+    else onRemoteStream(e.streams[0]);
+  };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') onConnected();
     else if (['failed', 'disconnected'].includes(pc.connectionState)) onInterrupted();

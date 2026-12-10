@@ -164,7 +164,8 @@ class CallController {
       'chat:typing': (p) => this.onChatTyping(p),
       'webrtc:offer': (p) => this.onWebRtcRelay(p, 'webrtc:offer'),
       'webrtc:answer': (p) => this.onWebRtcRelay(p, 'webrtc:answer'),
-      'webrtc:ice': (p) => this.onWebRtcRelay(p, 'webrtc:ice')
+      'webrtc:ice': (p) => this.onWebRtcRelay(p, 'webrtc:ice'),
+      'webrtc:video-kind': (p) => this.onVideoKind(p)
     };
   }
 
@@ -351,7 +352,7 @@ class CallController {
 
   /* ----- WebRTC signaling: validated relay only ----- */
 
-  onWebRtcRelay({ to, callId, offer, answer, candidate } = {}, event) {
+  onWebRtcRelay({ to, callId, offer, answer, candidate, videoKind } = {}, event) {
     const user = this.user;
     if (!user || !to) return;
     const room = this.registry.get(callId);
@@ -359,7 +360,17 @@ class CallController {
     const body = event === 'webrtc:offer' ? offer : event === 'webrtc:answer' ? answer : candidate;
     if (body === undefined || body === null) return;
     const key = event === 'webrtc:offer' ? 'offer' : event === 'webrtc:answer' ? 'answer' : 'candidate';
-    this.emitToUser(to, event, { from: user, callId, [key]: body });
+    const payload = { from: user, callId, [key]: body };
+    if (event !== 'webrtc:ice' && ['none', 'camera', 'screen'].includes(videoKind)) payload.videoKind = videoKind;
+    this.emitToUser(to, event, payload);
+  }
+
+  onVideoKind({ to, callId, videoKind } = {}) {
+    const user = this.user;
+    if (!user || !to || !['none', 'camera', 'screen'].includes(videoKind)) return;
+    const room = this.registry.get(callId);
+    if (!room || !room.hasParticipant(user) || !room.hasParticipant(to)) return;
+    this.emitToUser(to, 'webrtc:video-kind', { from: user, callId, videoKind });
   }
 
   /* ----- teardown ----- */
